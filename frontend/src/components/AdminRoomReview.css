@@ -1,0 +1,62 @@
+.admin-room-review {
+  --review-ink: #18332e;
+  --review-muted: #506963;
+  --review-border: #d6e5dd;
+  max-width: 1180px;
+  width: calc(100% - 2rem);
+  margin: 0 auto 2rem;
+  box-sizing: border-box;
+  color: var(--review-ink);
+  text-align: left;
+}
+
+.admin-room-review :is(h2, h3, h4) { color: var(--review-ink); line-height: 1.2; margin: 0; }
+.admin-room-review h2 { font-size: clamp(1.45rem, 4vw, 2.1rem); }
+.admin-room-review h3 { font-size: 1.12rem; }
+.admin-room-review h4 { font-size: 0.98rem; margin-top: 1rem; }
+.admin-room-review p { margin: 0.4rem 0; overflow-wrap: anywhere; }
+.room-review-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem; margin-bottom: 0.8rem; }
+.room-review-heading p { color: var(--review-muted); }
+.room-review-layout { display: grid; grid-template-columns: minmax(210px, 0.85fr) minmax(0, 2.15fr); gap: 1rem; align-items: start; }
+.room-review-detail { min-width: 0; display: grid; gap: 1rem; }
+.room-review-card { background: #fff; border: 1px solid var(--review-border); border-radius: 0.8rem; padding: clamp(0.85rem, 3vw, 1.3rem); }
+.room-review-queue, .room-review-history { list-style: none; margin: 0.75rem 0 0; padding: 0; display: grid; gap: 0.5rem; }
+.admin-room-review button {
+  min-height: 42px;
+  border: 1px solid #b7d0c5;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.8rem;
+  background: #fff;
+  color: #175849;
+  font: inherit;
+  font-weight: 650;
+}
+.admin-room-review button:hover:not(:disabled) { background: #eaf4ee; }
+.admin-room-review button:disabled { opacity: 0.55; }
+.room-review-queue button { display: grid; gap: 0.35rem; justify-items: start; width: 100%; text-align: left; overflow-wrap: anywhere; }
+.room-review-queue button[aria-pressed="true"] { background: #e5f2eb; border-color: #4e8e79; }
+.room-review-status { display: inline-block; border-radius: 999px; padding: 0.23rem 0.6rem; font-size: 0.8rem; font-weight: 700; background: #e9eeec; color: #3e5850; }
+.room-review-status[data-status="submitted"] { background: #fff0cc; color: #704804; }
+.room-review-status[data-status="approved"] { background: #e0f2e8; color: #23583f; }
+.room-review-status[data-status="changes_requested"], .room-review-status[data-status="paused"] { background: #f8eae5; color: #833c30; }
+.room-review-types { display: grid; gap: 0.65rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); margin-top: 0.5rem; }
+.room-review-type { background: #f4f9f6; border: 1px solid var(--review-border); border-radius: 0.6rem; padding: 0.8rem; }
+.room-review-type h4 { margin: 0; }
+.room-review-type img { display: block; width: 100%; height: 10rem; object-fit: cover; border-radius: 0.4rem; margin-bottom: 0.65rem; }
+.room-review-type dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 0.55rem; margin: 0.4rem 0; }
+.room-review-type dt, .room-review-history summary span { color: var(--review-muted); font-size: 0.85rem; }
+.room-review-type dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.room-review-form { display: grid; gap: 0.75rem; }
+.room-review-form label { display: grid; gap: 0.35rem; font-weight: 600; }
+.room-review-form :is(select, textarea) { background: white; color: var(--review-ink); border: 1px solid #b7d0c5; border-radius: 0.5rem; padding: 0.55rem 0.7rem; min-height: 42px; box-sizing: border-box; width: 100%; font: inherit; color-scheme: light; }
+.room-review-form textarea { resize: vertical; }
+.room-review-form button[type="submit"] { justify-self: start; background: #126a58; color: #fff; border-color: #126a58; }
+.room-review-form button[type="submit"]:hover:not(:disabled) { background: #0d5445; }
+.admin-room-review :is(button, select, textarea, summary):focus-visible { outline: 2px solid #126a58; outline-offset: 2px; }
+.room-review-history details { padding: 0.55rem 0.7rem; border: 1px solid var(--review-border); border-radius: 0.45rem; }
+.room-review-history summary { cursor: pointer; overflow-wrap: anywhere; }
+.room-review-history summary span { display: block; padding-left: 1rem; }
+.room-review-history pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin-room-review .room-review-feedback { background: #e4f3ea; padding: 0.65rem; border-radius: 0.5rem; margin-bottom: 0.75rem; }
+.admin-room-review .room-review-feedback[role="alert"] { background: #fbeae5; color: #833c30; }
+@media (max-width: 680px) { .room-review-layout { grid-template-columns: minmax(0, 1fr); } }

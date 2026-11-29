@@ -92,6 +92,11 @@ async def create_booking(
     customer_email: str,
     check_in: str,
     check_out: str,
+    room_type_id: int,
+    room_quantity: int,
+    adults: int,
+    children: int,
+    expected_total_lkr: str,
 ) -> dict:
     """Submit a pending hotel booking request; does not confirm a reservation."""
     if hotel_id <= 0:
@@ -105,6 +110,11 @@ async def create_booking(
         "customer_email": customer_email.strip(),
         "check_in": check_in,
         "check_out": check_out,
+        "room_type_id": room_type_id,
+        "room_quantity": room_quantity,
+        "adults": adults,
+        "children": children,
+        "expected_total_lkr": expected_total_lkr,
         "status": "pending",
     }
 
@@ -123,6 +133,21 @@ async def create_booking(
             return result
     except httpx.RequestError:
         return {"error": "Booking API is currently unreachable"}
+
+
+@mcp.tool()
+async def check_room_availability(
+    hotel_id: int, check_in: str, check_out: str, adults: int, children: int = 0,
+) -> dict:
+    """Find live room types, occupancy, room IDs, and prices for the requested stay."""
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            response = await client.get(f"{API_BASE_URL}/rooms/availability/{hotel_id}", params={
+                "check_in": check_in, "check_out": check_out, "adults": adults, "children": children,
+            })
+            return api_error(response) if response.is_error else response.json()
+    except httpx.RequestError:
+        return {"error": "Room availability is currently unreachable"}
 
 
 if __name__ == "__main__":

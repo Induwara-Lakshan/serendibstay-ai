@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 
-const API_URL = "http://127.0.0.1:8011";
+const API_URL = "http://127.0.0.1:8001";
 
 type VerificationStatus = "pending" | "verified" | "rejected" | "legacy";
 type Hotel = {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   APIProvider,
+  ControlPosition,
   Map,
+  MapControl,
   Marker,
   InfoWindow,
   useMap,
@@ -18,14 +20,13 @@ function CurrentLocationController({
   useEffect(() => {
     if (!map || !location) return;
 
-    map.panTo(location);
-    map.setZoom(15);
+    map.moveCamera({ center: location, zoom: 15 });
   }, [map, location]);
 
   return null;
 }
  
-interface HotelLocation {
+export interface HotelLocation {
   id: number;
   name: string;
   address?: string | null;
@@ -43,6 +44,56 @@ interface HotelLocation {
 }
 
 type Coordinates = { lat: number; lng: number };
+type MappedHotel = HotelLocation & { latitude: number; longitude: number };
+
+export function hasHotelCoordinates(hotel: HotelLocation): hotel is MappedHotel {
+  return typeof hotel.latitude === "number" && Number.isFinite(hotel.latitude) &&
+    Math.abs(hotel.latitude) <= 90 &&
+    typeof hotel.longitude === "number" && Number.isFinite(hotel.longitude) &&
+    Math.abs(hotel.longitude) <= 180;
+}
+
+function distanceKm(first: MappedHotel, second: MappedHotel) {
+  const radians = Math.PI / 180;
+  const lat = (second.latitude - first.latitude) * radians;
+  const lng = (second.longitude - first.longitude) * radians;
+  const a = Math.sin(lat / 2) ** 2 + Math.cos(first.latitude * radians) *
+    Math.cos(second.latitude * radians) * Math.sin(lng / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(Math.min(1, a)));
+}
+
+function FocusHotel({ latitude, longitude }: { latitude: number; longitude: number }) {
+  const map = useMap();
+  useEffect(() => {
+    map?.moveCamera({ center: { lat: latitude, lng: longitude }, zoom: 12 });
+  }, [map, latitude, longitude]);
+  return null;
+}
+
+function NearbyHotelsControl({ hotels }: { hotels: MappedHotel[] }) {
+  const map = useMap();
+  return (
+    <MapControl position={ControlPosition.TOP_CENTER}>
+      <button
+        className="hotel-nearby-control"
+        type="button"
+        onClick={() => {
+          if (!map) return;
+          const points = hotels.map(({ latitude, longitude }) => ({ lat: latitude, lng: longitude }));
+          const bounds = new google.maps.LatLngBounds();
+          points.forEach((point) => bounds.extend(point));
+          if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
+            map.moveCamera({ center: points[0], zoom: 12, tilt: 0, heading: 0 });
+            return;
+          }
+          map.fitBounds(bounds, 64);
+        }}
+      >
+        Show nearby hotels
+      </button>
+    </MapControl>
+  );
+}
 
 type RouteSummary = { distance: string; duration: string };
 
@@ -136,16 +187,27 @@ function Directions({
 
 interface GoogleHotelMapProps {
   hotels: HotelLocation[];
-  highlightedHotelId?: number;
+  activeHotelId: number;
+  onHotelSelect: (id: number) => void;
   onRouteRequest?: (request: HotelRouteRequest) => void;
 }
 
 export default function GoogleHotelMap({
   hotels,
-  highlightedHotelId,
+  activeHotelId,
+  onHotelSelect,
   onRouteRequest,
 }: GoogleHotelMapProps) {
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
+  const [mapAttempt, setMapAttempt] = useState(0);
+  const [loadedView, setLoadedView] = useState("");
+  const [slowView, setSlowView] = useState("");
+  const mapView = `${activeHotelId}:${mapAttempt}`;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlowView(mapView), 8000);
+    return () => window.clearTimeout(timer);
+  }, [mapView]);
 
   const [selectedHotelId, setSelectedHotelId] = useState<number | null>(null);
   const [routeHotelId, setRouteHotelId] = useState<number | null>(null);
@@ -168,10 +230,8 @@ const [locationError, setLocationError] = useState("");
 const [loadingLocation, setLoadingLocation] = useState(false);
 
 const [isSelectingLocation, setIsSelectingLocation] = useState(false);
-
-const [locationAccuracy, setLocationAccuracy] = useState<number | null>(
-  null
-);
+const [locationAccuracyWarning, setLocationAccuracyWarning] = useState("");
+const gpsRequestId = useRef(0);
 
 const getCurrentLocation = () => {
   if (!navigator.geolocation) {
@@ -186,21 +246,24 @@ const getCurrentLocation = () => {
 
   setLoadingLocation(true);
   setLocationError("");
+  setLocationAccuracyWarning("");
+  setIsSelectingLocation(false);
+  const requestId = ++gpsRequestId.current;
 
   navigator.geolocation.getCurrentPosition(
     (position) => {
+  if (requestId !== gpsRequestId.current) return;
   const accuracy = position.coords.accuracy;
 
-  setLocationAccuracy(accuracy);
   setLoadingLocation(false);
 
   // Reject inaccurate browser locations (over 1 km).
   if (accuracy > 1000) {
-    setLocationError(
-      `Your detected location is inaccurate (±${(
-        accuracy / 1000
-      ).toFixed(1)} km). Please use "Select Location on Map".`
+    setLocationAccuracyWarning(
+      `Browser location is accurate to about ${(accuracy / 1000).toFixed(1)} km. Click your exact starting point on the map.`
     );
+    setSelectedHotelId(null);
+    setIsSelectingLocation(true);
     return;
   }
 
@@ -214,6 +277,7 @@ const getCurrentLocation = () => {
   setLocationError("");
 },
     (error) => {
+      if (requestId !== gpsRequestId.current) return;
       if (error.code === 1) {
         setLocationError(
           "Location permission denied. Please allow location access."
@@ -238,37 +302,40 @@ const getCurrentLocation = () => {
   );
 };
 
-  const validHotels = hotels.filter(
-    (hotel) =>
-      typeof hotel.latitude === "number" &&
-      typeof hotel.longitude === "number" &&
-      Number.isFinite(hotel.latitude) &&
-      Number.isFinite(hotel.longitude) &&
-      hotel.latitude >= -90 &&
-      hotel.latitude <= 90 &&
-      hotel.longitude >= -180 &&
-      hotel.longitude <= 180
-  );
+  const validHotels = hotels.filter(hasHotelCoordinates);
+  const activeHotel = validHotels.find((hotel) => hotel.id === activeHotelId);
 
   if (!apiKey) {
     return <p>Google Maps API Key is missing.</p>;
   }
 
-  if (validHotels.length === 0) {
-    return <p>No hotel locations available.</p>;
+  if (!activeHotel) {
+    return <p>The selected hotel does not have an exact map location.</p>;
   }
 
   const center = {
-    lat: validHotels[0].latitude!,
-    lng: validHotels[0].longitude!,
+    lat: activeHotel.latitude,
+    lng: activeHotel.longitude,
   };
+  const googleMapsUrl = "https://www.google.com/maps/search/?" + new URLSearchParams({
+    api: "1",
+    query: `${center.lat},${center.lng}`,
+  });
+  const nearbyHotels = validHotels
+    .filter((hotel) => hotel.id !== activeHotelId)
+    .map((hotel) => ({ hotel, distance: distanceKm(activeHotel, hotel) }))
+    .filter(({ distance }) => distance <= 5)
+    .sort((first, second) => first.distance - second.distance)
+    .slice(0, 8)
+    .map(({ hotel }) => hotel);
+  const visibleHotels = [activeHotel, ...nearbyHotels];
 
   const routeHotel = validHotels.find((hotel) => hotel.id === routeHotelId);
   const routeDestination: Coordinates | null = routeHotel
     ? { lat: routeHotel.latitude!, lng: routeHotel.longitude! }
     : null;
 
-  const selectedHotel = validHotels.find(
+  const selectedHotel = visibleHotels.find(
     (hotel) => hotel.id === selectedHotelId
   );
 
@@ -288,12 +355,29 @@ const getCurrentLocation = () => {
           overflow: "hidden",
         }}
       >
+       <div className="hotel-map-selection">
+         <strong>{activeHotel.name}</strong>
+         {activeHotel.address && <span>{activeHotel.address}</span>}
+         <small>Green: selected hotel · Blue: nearby hotels</small>
+         <a href={googleMapsUrl} target="_blank" rel="noopener noreferrer">Open in Google Maps</a>
+         <button type="button" onClick={() => setMapAttempt((attempt) => attempt + 1)}>Reload map tiles</button>
+         <small role="status" className="hotel-map-load-status">
+           {loadedView !== mapView && (slowView === mapView
+             ? "Google Maps is taking longer than usual to load."
+             : "Loading Google Maps…")}
+         </small>
+       </div>
        <Map
-  style={{ width: "100%", height: "clamp(320px, 65dvh, 600px)" }}
+  key={mapAttempt}
+  style={{ width: "100%", height: "clamp(360px, 65dvh, 640px)" }}
+  renderingType={mapAttempt % 2 === 0 ? "VECTOR" : "RASTER"}
   defaultCenter={center}
   defaultZoom={12}
-  gestureHandling="greedy"
+  gestureHandling="cooperative"
   disableDefaultUI={false}
+  fullscreenControl
+  zoomControl
+  onTilesLoaded={() => setLoadedView(mapView)}
   onClick={(event) => {
     if (!isSelectingLocation || !event.detail.latLng) return;
 
@@ -361,11 +445,13 @@ const getCurrentLocation = () => {
 
     void resolveLocationName();
 
-    setLocationAccuracy(null);
+    setLocationAccuracyWarning("");
     setLocationError("");
     setIsSelectingLocation(false);
   }}
 >
+           <FocusHotel latitude={activeHotel.latitude} longitude={activeHotel.longitude} />
+           <NearbyHotelsControl hotels={visibleHotels} />
            <CurrentLocationController location={userLocation} />
 
            
@@ -375,16 +461,25 @@ const getCurrentLocation = () => {
              onResult={handleRouteResult}
            />
 
-          {validHotels.map((hotel) => (
+          {visibleHotels.map((hotel) => (
             <Marker
               key={hotel.id}
               position={{
                 lat: hotel.latitude!,
                 lng: hotel.longitude!,
               }}
-              title={hotel.name}
+              title={`${hotel.id === activeHotelId ? "Selected hotel" : "Nearby hotel"}: ${hotel.name}`}
+              label={hotel.id === activeHotelId ? { text: "✓", color: "#fff" } : undefined}
+              icon={{
+                path: 0,
+                scale: hotel.id === activeHotelId ? 13 : 8,
+                fillColor: hotel.id === activeHotelId ? "#15803d" : "#2563eb",
+                fillOpacity: 1,
+                strokeColor: "#fff",
+                strokeWeight: 2,
+              }}
               onClick={() => setSelectedHotelId(hotel.id)}
-              zIndex={hotel.id === highlightedHotelId ? 100 : 1}
+              zIndex={hotel.id === activeHotelId ? 100 : 1}
             />
           ))}
 
@@ -593,12 +688,25 @@ const getCurrentLocation = () => {
     </div>
   )}
 
+  {selectedHotel.id !== activeHotelId && (
+    <button type="button" onClick={() => {
+      onHotelSelect(selectedHotel.id);
+      setSelectedHotelId(null);
+    }}>
+      Select this hotel
+    </button>
+  )}
+
   {/* Get Directions - draw the route on this map */}
   <button
     type="button"
     onClick={() => {
       if (!userLocation) {
-        setLocationError('Choose your starting point with "My Current Location" or "Select Location on Map" first.');
+        ++gpsRequestId.current;
+        setLoadingLocation(false);
+        setSelectedHotelId(null);
+        setIsSelectingLocation(true);
+        setLocationError("");
         return;
       }
       setRouteSummary(null);
@@ -705,8 +813,11 @@ if (onRouteRequest) {
   <button
   type="button"
   onClick={() => {
+    ++gpsRequestId.current;
+    setLoadingLocation(false);
     setIsSelectingLocation((previous) => !previous);
     setLocationError("");
+    setLocationAccuracyWarning("");
   }}
   style={{
     marginLeft: "10px",
@@ -724,7 +835,7 @@ if (onRouteRequest) {
     : "🎯 Select Location on Map"}
 </button>
 
-{locationAccuracy !== null && locationAccuracy > 1000 && (
+{isSelectingLocation && (
   <p
     role="status"
     style={{
@@ -736,9 +847,7 @@ if (onRouteRequest) {
       fontSize: "13px",
     }}
   >
-    ⚠️ Your detected location may be inaccurate.
-    Estimated accuracy: {(locationAccuracy / 1000).toFixed(1)} km.
-    Please use "Select Location on Map" to choose your correct location.
+    {locationAccuracyWarning || "Click your starting point on the map, then select a hotel for directions."}
   </p>
 )}
 

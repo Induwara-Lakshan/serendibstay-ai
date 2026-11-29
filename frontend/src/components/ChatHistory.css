@@ -1,0 +1,19 @@
+.chat-history-layout { position: fixed; inset: 0; z-index: 10000; display: flex; }
+.chat-history-scrim { position: absolute; inset: 0; background: rgb(10 35 30 / 42%); }
+.chat-history-panel { position: relative; width: min(360px, 92vw); height: 100%; overflow: auto; box-sizing: border-box; background: #f5faf7; color: #173631; text-align: left; padding: 1rem; box-shadow: 0 0 28px #112a2438; }
+.chat-history-heading, .chat-history-account { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 1rem; }
+.chat-history-panel h2 { margin: 0; color: #173631; font-size: 1.4rem; }
+.chat-history-panel button { color: #185748; background: white; padding: 0.5rem 0.7rem; border: 1px solid #cee2da; border-radius: 0.45rem; min-height: 38px; }
+.chat-history-panel .history-primary { background: #186654; color: white; border-color: #186654; font-weight: 650; }
+.chat-history-panel button:focus-visible, .chat-history-panel input:focus-visible { outline: 2px solid #186654; outline-offset: 2px; }
+.chat-history-panel button:disabled { opacity: 0.55; }
+.chat-history-account { margin-top: 1rem; border-bottom: 1px solid #d8e6e0; padding-bottom: 0.7rem; }
+.chat-history-panel form { display: grid; gap: 0.65rem; margin: 0.75rem 0; }
+.chat-history-panel label { display: grid; gap: 0.3rem; }
+.chat-history-panel input { color: #173631; background: white; padding: 0.55rem; border: 1px solid #b8d2c8; border-radius: 0.4rem; font: inherit; min-width: 0; }
+.chat-history-panel ul { list-style: none; padding: 0; display: grid; gap: 0.35rem; }
+.chat-history-panel li { display: flex; gap: 0.35rem; }
+.chat-history-panel .chat-history-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.chat-history-panel [aria-current="true"] { background: #dceee5; font-weight: 700; }
+.chat-history-panel .chat-history-delete, .chat-history-panel [role="alert"] { color: #873d32; }
+.chat-history-save-error { background: #fff3dc; color: #604714; margin: 0; padding: 0.35rem 0.7rem; }

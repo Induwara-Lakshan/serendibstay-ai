@@ -174,7 +174,7 @@ async def request_nominatim(
     client: httpx.AsyncClient,
     geocoding_url: str,
     user_agent: str,
-    query: str,
+    params: dict,
 ):
     global last_geocode_request_time
 
@@ -192,13 +192,7 @@ async def request_nominatim(
 
     response = await client.get(
         geocoding_url,
-        params={
-            "q": query,
-            "format": "jsonv2",
-            "limit": 8,
-            "countrycodes": "lk",
-            "addressdetails": 1,
-        },
+        params=params,
         headers={
             "User-Agent": user_agent,
         },
@@ -206,6 +200,45 @@ async def request_nominatim(
 
     response.raise_for_status()
     return response.json()
+
+
+@router.get("/reverse-geocode")
+async def reverse_geocode(
+    lat: float = Query(..., ge=-90, le=90),
+    lng: float = Query(..., ge=-180, le=180),
+):
+    key = ("reverse", round(lat, 5), round(lng, 5))
+    async with geocode_lock:
+        cached = geocode_cache.get(key)
+        if cached and time.monotonic() - cached[0] < GEOCODE_CACHE_TTL:
+            geocode_cache.move_to_end(key)
+            return cached[1]
+
+        search_url = os.getenv("GEOCODING_URL", "https://nominatim.openstreetmap.org/search")
+        reverse_url = os.getenv("REVERSE_GEOCODING_URL", search_url.rsplit("/", 1)[0] + "/reverse")
+        user_agent = os.getenv("GEOCODING_USER_AGENT", "").strip()
+        if not user_agent:
+            raise HTTPException(status_code=503, detail="Geocoding User-Agent is not configured")
+
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                point = await request_nominatim(client, reverse_url, user_agent, {
+                    "format": "jsonv2", "lat": lat, "lon": lng, "zoom": 15,
+                    "accept-language": "en",
+                })
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 404:
+                return {"name": None}
+            raise HTTPException(status_code=502, detail="Geocoding service unavailable")
+        except (httpx.RequestError, ValueError):
+            raise HTTPException(status_code=502, detail="Geocoding service unavailable")
+
+        result = {"name": point.get("name") or point.get("display_name")}
+        geocode_cache[key] = (time.monotonic(), result)
+        geocode_cache.move_to_end(key)
+        if len(geocode_cache) > GEOCODE_CACHE_MAX_SIZE:
+            geocode_cache.popitem(last=False)
+        return result
 
 
 @router.post("/geocode")
@@ -262,7 +295,13 @@ async def geocode_location(request: GeocodeRequest):
                         client,
                         geocoding_url,
                         user_agent,
-                        query,
+                            {
+                                "q": query,
+                                "format": "jsonv2",
+                                "limit": 8,
+                                "countrycodes": "lk",
+                                "addressdetails": 1,
+                            },
                     )
 
                     if results:

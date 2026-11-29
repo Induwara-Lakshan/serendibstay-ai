@@ -60,7 +60,7 @@ function ProviderDashboard({
         const [providerResponse, requestsResponse] =
           await Promise.all([
             fetch(
-              "http://127.0.0.1:8011/transport/providers/me",
+              "http://127.0.0.1:8001/transport/providers/me",
               {
                 headers: {
                   Authorization: `Bearer ${token}`,
@@ -69,7 +69,7 @@ function ProviderDashboard({
             ),
 
             fetch(
-              "http://127.0.0.1:8011/transport/providers/me/requests",
+              "http://127.0.0.1:8001/transport/providers/me/requests",
               {
                 headers: {
                   Authorization: `Bearer ${token}`,
@@ -146,7 +146,7 @@ function ProviderDashboard({
 
     try {
       const response = await fetch(
-        `http://127.0.0.1:8011/transport/providers/me/requests/${requestId}/${action}`,
+        `http://127.0.0.1:8001/transport/providers/me/requests/${requestId}/${action}`,
         {
           method: "PATCH",
           headers: {
@@ -226,7 +226,7 @@ function ProviderDashboard({
 
     try {
       const response = await fetch(
-        `http://127.0.0.1:8011/transport/providers/me/availability?available=${newAvailability}`,
+        `http://127.0.0.1:8001/transport/providers/me/availability?available=${newAvailability}`,
         {
           method: "PATCH",
           headers: {

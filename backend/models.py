@@ -1,10 +1,26 @@
 
-from sqlalchemy import Column, Integer, BigInteger, String, Float, Boolean, Date, Time, DateTime, Numeric, ForeignKey
+from sqlalchemy import Column, Integer, BigInteger, String, Float, Boolean, Date, Time, DateTime, Numeric, ForeignKey, JSON
 
 from database import Base
 
 
 from sqlalchemy.sql import func
+
+
+class ChatCustomer(Base):
+    __tablename__ = "chat_customers"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(32), nullable=False, unique=True)
+    password_hash = Column(String, nullable=False)
+
+
+class SavedChat(Base):
+    __tablename__ = "saved_chats"
+    id = Column(String(36), primary_key=True)
+    customer_id = Column(Integer, ForeignKey("chat_customers.id"), nullable=False, index=True)
+    title = Column(String(100), nullable=False)
+    messages = Column(JSON, nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class City(Base):
@@ -43,6 +59,23 @@ class Hotel(Base):
     )
 
 
+class HotelStaff(Base):
+    __tablename__ = "hotel_staff"
+    id = Column(Integer, primary_key=True)
+    hotel_id = Column(Integer, ForeignKey("hotels.id"), nullable=False, index=True)
+    email = Column(String(254), nullable=False, unique=True)
+    password_hash = Column(String, nullable=False)
+    active = Column(Boolean, nullable=False, default=True, server_default="true")
+
+
+class HotelStaffInvite(Base):
+    __tablename__ = "hotel_staff_invites"
+    token_hash = Column(String(64), primary_key=True)
+    hotel_id = Column(Integer, ForeignKey("hotels.id"), nullable=False)
+    email = Column(String(254), nullable=False, unique=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class Booking(Base):
     __tablename__ = "bookings"
     id = Column(Integer, primary_key=True, index=True)
@@ -52,6 +85,60 @@ class Booking(Base):
     check_in = Column(Date)
     check_out = Column(Date)
     status = Column(String)
+    approved_total_lkr = Column(Numeric(12, 2), nullable=True)
+    room_type_id = Column(Integer, ForeignKey("hotel_room_types.id"), index=True)
+    room_quantity = Column(Integer)
+    adults = Column(Integer)
+    children = Column(Integer)
+    quoted_total_lkr = Column(Numeric(12, 2))
+    room_name = Column(String(100))
+    room_air_conditioned = Column(Boolean)
+    room_beds = Column(String(150))
+    cancellation_policy = Column(String(1000))
+    hold_expires_at = Column(DateTime(timezone=True))
+
+
+class RoomSetup(Base):
+    __tablename__ = "hotel_room_setup"
+    hotel_id = Column(Integer, ForeignKey("hotels.id"), primary_key=True)
+    status = Column(String(24), nullable=False, default="draft")
+    policy = Column(String(1000), nullable=False, default="")
+    review_note = Column(String(500), nullable=False, default="")
+
+
+class RoomType(Base):
+    __tablename__ = "hotel_room_types"
+    id = Column(Integer, primary_key=True)
+    hotel_id = Column(Integer, ForeignKey("hotels.id"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    air_conditioned = Column(Boolean, nullable=False)
+    capacity = Column(Integer, nullable=False)
+    beds = Column(String(150), nullable=False)
+    amenities = Column(String(300), nullable=False)
+    photo_url = Column(String(500))
+    nightly_lkr = Column(Numeric(10, 2), nullable=False)
+    stock = Column(Integer, nullable=False)
+    active = Column(Boolean, nullable=False)
+
+
+class RoomBlock(Base):
+    __tablename__ = "hotel_room_blocks"
+    id = Column(Integer, primary_key=True)
+    room_type_id = Column(Integer, ForeignKey("hotel_room_types.id"), nullable=False, index=True)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    quantity = Column(Integer, nullable=False)
+    reason = Column(String(30), nullable=False)
+
+
+class RoomAudit(Base):
+    __tablename__ = "hotel_room_audit"
+    id = Column(Integer, primary_key=True)
+    hotel_id = Column(Integer, ForeignKey("hotels.id"), nullable=False, index=True)
+    actor = Column(String(254), nullable=False)
+    action = Column(String(100), nullable=False)
+    details = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class TransportProvider(Base):

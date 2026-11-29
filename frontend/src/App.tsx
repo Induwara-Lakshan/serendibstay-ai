@@ -14,16 +14,21 @@ import ProviderRegistration from "./components/ProviderRegistration";
 
 import AdminProviderApproval from "./components/AdminProviderApproval";
 import AdminHotelManagement from "./components/AdminHotelManagement";
+import AdminHotelStaff from "./components/AdminHotelStaff";
+import HotelPortal, { clearHotelStaffSession } from "./components/HotelPortal";
+import ChatHistory, { historyRequest, readCustomerSession, storeCustomerSession } from "./components/ChatHistory";
+import AdminRoomReview from "./components/AdminRoomReview";
 
 import ProviderLogin from "./components/ProviderLogin";
 
 import ProviderDashboard from "./components/ProviderDashboard";
 
 import AdminLogin from "./components/AdminLogin";
+import PayHereCheckout, { BookingPaymentCard, PayHereReturn } from "./components/PayHereCheckout";
 
 
 
-import GoogleHotelMap from "./components/GoogleHotelMap";
+import HotelSearchResults from "./components/HotelSearchResults";
 import type { HotelRouteRequest } from "./components/GoogleHotelMap";
 
 import TransportRouteMap from "./components/TransportRouteMap";
@@ -59,6 +64,9 @@ type Message = {
   text: string;
 
   transport_route?: TransportRouteData | null;
+  transport_providers?: TransportProviderResult[];
+  booking_payment_token?: string;
+  show_hotel_reply?: boolean;
 
   location_candidates?: LocationCandidate[];
 
@@ -84,6 +92,14 @@ type Message = {
   licence_no?: string | null;
 }[];
 
+};
+
+type TransportProviderResult = {
+  id: number;
+  provider_name: string;
+  vehicle_type?: string;
+  passenger_capacity?: number;
+  requestable: boolean;
 };
 
 // Highlight only a hotel explicitly named in the user's request.
@@ -129,27 +145,6 @@ function findRequestedHotelId(
   return best.id;
 }
 
-// For a specifically requested hotel, show only hotels in its district.
-// Keep the requested hotel even when its district is missing.
-function hotelsForRequestedDistrict(
-  hotels: NonNullable<Message["hotels"]>,
-  highlightedHotelId?: number
-): NonNullable<Message["hotels"]> {
-  if (highlightedHotelId === undefined) return hotels;
-
-  const requested = hotels.find((hotel) => hotel.id === highlightedHotelId);
-  if (!requested) return [];
-
-  const district = requested.district?.trim().toLocaleLowerCase("en");
-  if (!district) return [requested];
-
-  return hotels.filter(
-    (hotel) =>
-      hotel.id === requested.id ||
-      hotel.district?.trim().toLocaleLowerCase("en") === district
-  );
-}
-
 function compactLocationName(name: string): string {
 
   const parts = name.split(",").map((part) => part.trim()).filter(Boolean);
@@ -184,7 +179,8 @@ type RouteSummaryFields = {
 
 function RouteResultCard({ route }: { route: TransportRouteData }) {
 
-  const info = route as unknown as RouteSummaryFields;
+  const [currentRoute, setCurrentRoute] = useState<TransportRouteData | null>(route);
+  const info: RouteSummaryFields = currentRoute ?? {};
 
   const distance = typeof info.distance_km === "number" ? `${info.distance_km.toFixed(1)} km` : "—";
 
@@ -200,7 +196,7 @@ function RouteResultCard({ route }: { route: TransportRouteData }) {
 
     <section className="route-result-card" aria-label="Calculated transport route">
 
-      <div className="route-result-details">
+      <div className="route-result-details" style={{ visibility: currentRoute ? "visible" : "hidden" }}>
 
         <div className="route-result-status"><span aria-hidden="true">✓</span> Route ready</div>
 
@@ -240,7 +236,7 @@ function RouteResultCard({ route }: { route: TransportRouteData }) {
 
       </div>
 
-      <div className="route-result-map"><TransportRouteMap route={route} /></div>
+      <div className="route-result-map"><TransportRouteMap route={route} onRouteChange={setCurrentRoute} /></div>
 
     </section>
 
@@ -249,6 +245,11 @@ function RouteResultCard({ route }: { route: TransportRouteData }) {
 }
 
 function App() {
+  const bookingPaymentLink = new URLSearchParams(window.location.hash.slice(1)).get("booking_payment");
+  const [payHereOpen, setPayHereOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const composerInput = useRef<HTMLInputElement>(null);
+  const shortcutsToggle = useRef<HTMLButtonElement>(null);
   const [hotelRoute, setHotelRoute] = useState<TransportRouteData | null>(null);
   const [hotelRouteLoading, setHotelRouteLoading] = useState(false);
   const [hotelRouteError, setHotelRouteError] = useState("");
@@ -272,7 +273,7 @@ const hotelRouteRequestId = useRef(0);
 
   try {
     const response = await fetch(
-      "http://127.0.0.1:8011/transport/routes/calculate",
+      "http://127.0.0.1:8001/transport/routes/calculate",
       {
         method: "POST",
         headers: {
@@ -339,15 +340,20 @@ if (requestId !== hotelRouteRequestId.current) {
     | "adminLogin"
 
     | "admin"
+    | "hotelPortal"
 
-  >("chat");
+  >(() => new URLSearchParams(window.location.hash.slice(1)).has("hotel_invite") ? "hotelPortal" : "chat");
 
   // Controls the right-side Access Portal drawer
 
   const [portalOpen, setPortalOpen] = useState(false);
-  const [adminTab, setAdminTab] = useState<"hotels" | "providers">("hotels");
+  const [adminTab, setAdminTab] = useState<"hotels" | "providers" | "hotelStaff" | "roomReview">("hotels");
 
   const [message, setMessage] = useState("");
+  const [customerSession, setCustomerSession] = useState(readCustomerSession);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [savedChatId, setSavedChatId] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState("");
 
   const [messages, setMessages] = useState<Message[]>([
 
@@ -376,6 +382,10 @@ if (requestId !== hotelRouteRequestId.current) {
   // =========================================================
 
   const clearChat = () => {
+    if (sendingRef.current) return;
+    setSavedChatId(null);
+    setHistoryError("");
+    setMessage("");
 
     // Invalidate any pending hotel route request.
 ++hotelRouteRequestId.current;
@@ -413,6 +423,8 @@ setRouteOwnerIndex(null);
   const handleQuickAction = (text: string) => {
 
     setMessage(text);
+    setShortcutsOpen(false);
+    composerInput.current?.focus();
 
   };
 
@@ -428,7 +440,7 @@ setRouteOwnerIndex(null);
 
     const userMessage = text.trim();
 
-if (!userMessage || sendingRef.current) return;
+if (!userMessage || sendingRef.current || historyOpen) return;
 
 sendingRef.current = true;
 
@@ -453,15 +465,38 @@ setHotelRouteLoading(false);
 
     }));
 
-    setMessages((previous) => [...previous, { role: "user", text: displayText ?? userMessage }]);
+    const userEntry: Message = { role: "user", text: displayText ?? userMessage };
+    setMessages((previous) => [...previous, userEntry]);
 
     setMessage("");
 
     setLoading(true);
+    setHistoryError("");
+    let chatId = savedChatId;
+
+    async function saveEntry(entry: Message) {
+      if (!customerSession) return;
+      try {
+        if (chatId) {
+          await historyRequest(`/chats/${chatId}/messages`, customerSession.access_token, {
+            method: "POST", body: JSON.stringify(entry),
+          });
+        } else if (entry.role === "user") {
+          const chat = await historyRequest<{ id: string }>("/chats", customerSession.access_token, {
+            method: "POST", body: JSON.stringify(entry),
+          });
+          chatId = chat.id;
+          setSavedChatId(chat.id);
+        }
+      } catch (err) {
+        setHistoryError(`A message was not saved. ${err instanceof Error ? err.message : ""}`);
+      }
+    }
 
     try {
+      await saveEntry(userEntry);
 
-      const response = await fetch("http\://127.0.0.1:8011/chat/", {
+      const response = await fetch("http\://127.0.0.1:8001/chat/", {
 
         method: "POST",
 
@@ -480,6 +515,9 @@ setHotelRouteLoading(false);
         hotels?: Message["hotels"];
 
         transport_route?: TransportRouteData | null;
+        transport_providers?: TransportProviderResult[];
+        booking_payment_token?: string;
+        show_hotel_reply?: boolean;
 
         location_candidates?: LocationCandidate[];
 
@@ -559,11 +597,7 @@ if (validHotels.length > 0) {
 
         : null;
 
-      setMessages((previous) => [
-
-        ...previous,
-
-        {
+      const assistantEntry: Message = {
 
           role: "assistant",
 
@@ -573,26 +607,25 @@ if (validHotels.length > 0) {
           highlightedHotelId: findRequestedHotelId(userMessage, validHotels),
 
           transport_route: routeWithNames,
+          transport_providers: data.transport_providers,
+          booking_payment_token: data.booking_payment_token,
+          show_hotel_reply: data.show_hotel_reply,
 
           location_candidates: validCandidates,
 
           location_role: data.location_role,
 
-        },
-
-      ]);
+      };
+      setMessages((previous) => [...previous, assistantEntry]);
+      await saveEntry(assistantEntry);
 
     } catch (error) {
 
       console.error("Chat request error:", error);
 
-      setMessages((previous) => [
-
-        ...previous,
-
-        { role: "assistant", text: "Sorry, I could not connect to the hotel assistant." },
-
-      ]);
+      const failure: Message = { role: "assistant", text: "Sorry, I could not connect to the hotel assistant." };
+      setMessages((previous) => [...previous, failure]);
+      await saveEntry(failure);
 
     } finally {
 
@@ -663,6 +696,10 @@ if (validHotels.length > 0) {
   // PROVIDER LOGIN VIEW
 
   // =========================================================
+
+  if (currentView === "hotelPortal") {
+    return <HotelPortal onBack={() => setCurrentView("chat")} />;
+  }
 
   if (currentView === "providerLogin") {
 
@@ -943,12 +980,26 @@ if (validHotels.length > 0) {
             >
               Transport Providers
             </button>
+            <button type="button" onClick={() => setAdminTab("hotelStaff")}
+              aria-pressed={adminTab === "hotelStaff"}
+              style={{ padding: "11px 18px", borderRadius: 9, border: "1px solid #16745f",
+                background: adminTab === "hotelStaff" ? "#16745f" : "#ffffff",
+                color: adminTab === "hotelStaff" ? "#ffffff" : "#16745f", fontWeight: 600, cursor: "pointer" }}>
+              Hotel Staff Accounts
+            </button>
+            <button type="button" onClick={() => setAdminTab("roomReview")}
+              aria-pressed={adminTab === "roomReview"}
+              style={{ padding: "11px 18px", borderRadius: 9, border: "1px solid #16745f",
+                background: adminTab === "roomReview" ? "#16745f" : "#ffffff",
+                color: adminTab === "roomReview" ? "#ffffff" : "#16745f", fontWeight: 600, cursor: "pointer" }}>
+              Room Setup Review
+            </button>
           </div>
           {adminTab === "hotels" ? (
             <div className="admin-hotel-scope">
               <AdminHotelManagement />
             </div>
-          ) : <AdminProviderApproval />}
+          ) : adminTab === "hotelStaff" ? <AdminHotelStaff /> : adminTab === "roomReview" ? <AdminRoomReview /> : <AdminProviderApproval />}
 
         </div>
 
@@ -1034,6 +1085,10 @@ if (validHotels.length > 0) {
 
             </button>
 
+            <button className="clear-button" type="button" onClick={() => setHistoryOpen(true)}>
+              Chat history
+            </button>
+
             <button
 
               className="clear-button"
@@ -1041,10 +1096,11 @@ if (validHotels.length > 0) {
               type="button"
 
               onClick={clearChat}
+              disabled={loading}
 
             >
 
-              Clear Chat
+              New chat
 
             </button>
 
@@ -1052,95 +1108,33 @@ if (validHotels.length > 0) {
 
         </header>
 
-        {/* =====================================================
+        {historyError && <p className="chat-history-save-error" role="alert">{historyError}</p>}
+        {historyOpen && <div className="chat-history-layout">
+          <div className="chat-history-scrim" aria-hidden="true" />
+          <ChatHistory<Message>
+            session={customerSession}
+            activeId={savedChatId}
+            loadingChat={loading}
+            onSession={(session) => {
+              storeCustomerSession(session);
+              setCustomerSession(session);
+              clearChat();
+            }}
+            onOpen={(id, stored) => {
+              clearChat();
+              setSavedChatId(id);
+              setMessages(stored);
+              setHistoryOpen(false);
+            }}
+            onNew={() => { clearChat(); setHistoryOpen(false); }}
+            onDelete={(id) => { if (id === savedChatId) clearChat(); }}
+            onClose={() => setHistoryOpen(false)}
+          />
+        </div>}
 
-            CUSTOMER QUICK ACTIONS
-
-        ===================================================== */}
-
-        <div className="quick-actions">
-
-          <button
-
-            type="button"
-
-            onClick={() =>
-
-              handleQuickAction(
-
-                "Help me search for hotels in Sri Lanka."
-
-              )
-
-            }
-
-          >
-
-            Search Hotels
-
-          </button>
-
-          <button
-
-            type="button"
-
-            onClick={() =>
-
-              handleQuickAction(
-
-                "I want to make a hotel booking. What information do you need?"
-
-              )
-
-            }
-
-          >
-
-            Make a Booking
-
-          </button>
-
-          <button
-
-            type="button"
-
-            onClick={() =>
-
-              handleQuickAction(
-
-                "Help me find a transport provider in Sri Lanka."
-
-              )
-
-            }
-
-          >
-
-            Find Transport
-
-          </button>
-
-          <button
-
-            type="button"
-
-            onClick={() =>
-
-              handleQuickAction(
-
-                "I want to request transport. What information do you need?"
-
-              )
-
-            }
-
-          >
-
-            Request Transport
-
-          </button>
-
-        </div>
+        <PayHereReturn />
+        {bookingPaymentLink && <BookingPaymentCard token={bookingPaymentLink} openCheckoutByDefault />}
+        {payHereOpen && <PayHereCheckout onClose={() => setPayHereOpen(false)} />}
 
         {/* =====================================================
 
@@ -1156,10 +1150,26 @@ if (validHotels.length > 0) {
 
               <div key={index} className="message-row assistant-row route-result-row">
 
-
+                <RouteResultCard route={item.transport_route} />
 
               </div>
 
+            ) : item.role === "assistant" && !!item.hotels?.length && !item.location_candidates?.length ? (
+              <div key={index} className="message-row assistant-row hotel-search-row">
+                {(item.show_hotel_reply || item.booking_payment_token) && (
+                  <div className="message assistant">
+                    <div className="ai-response-content">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
+                    </div>
+                    {item.booking_payment_token && <BookingPaymentCard token={item.booking_payment_token} />}
+                  </div>
+                )}
+                <HotelSearchResults hotels={item.hotels} highlightedHotelId={item.highlightedHotelId}
+                  onRouteRequest={(request) => handleHotelRouteRequest(request, index)} />
+                {routeOwnerIndex === index && hotelRouteLoading && <p role="status">Calculating driving route...</p>}
+                {routeOwnerIndex === index && hotelRouteError && <p role="alert">{hotelRouteError}</p>}
+                {routeOwnerIndex === index && hotelRoute && <RouteResultCard route={hotelRoute} />}
+              </div>
             ) : (
 
             <div
@@ -1173,14 +1183,6 @@ if (validHotels.length > 0) {
                   ? "user-row"
 
                   : "assistant-row"
-
-              } ${
-
-                item.role === "assistant" && item.hotels?.length
-
-                  ? "hotel-results-row"
-
-                  : ""
 
               }`}
 
@@ -1205,6 +1207,26 @@ if (validHotels.length > 0) {
                       </ReactMarkdown>
 
                     </div>
+
+                    {!!item.transport_providers?.length && (
+                      <ul className="chat-provider-results" aria-label="Transport providers">
+                        {item.transport_providers.map((provider) => (
+                          <li key={provider.id}>
+                            <strong>{provider.provider_name}</strong>
+                            {(provider.vehicle_type || provider.passenger_capacity) && (
+                              <span>{[provider.vehicle_type, provider.passenger_capacity && `${provider.passenger_capacity} seats`].filter(Boolean).join(" · ")}</span>
+                            )}
+                            {provider.requestable && (
+                              <button type="button" disabled={loading} onClick={() => handleQuickAction(
+                                `I want to request a ride with ${provider.provider_name} (provider ID ${provider.id}). Please ask me for any missing trip details.`
+                              )}>Request this ride</button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {item.booking_payment_token && <BookingPaymentCard token={item.booking_payment_token} />}
 
                     {item.location_candidates && item.location_candidates.length > 0 && (
 
@@ -1252,63 +1274,7 @@ if (validHotels.length > 0) {
 
               </div>
 
-              {item.role === "assistant" &&
-                item.hotels &&
-                item.hotels.length > 0 &&
-                (() => {
-                  const mapHotels = hotelsForRequestedDistrict(
-                    item.hotels,
-                    item.highlightedHotelId
-                  );
 
-
-
-
-                  if (mapHotels.length === 0) return null;
-
-                  return (
-                    <div
-                      style={{
-                        width: "100%",
-                        maxWidth: "850px",
-                        marginTop: "12px",
-                      }}
-                    >
-                      {/* Temporary Google Maps test */}
-                     <GoogleHotelMap
-  hotels={mapHotels}
-  highlightedHotelId={item.highlightedHotelId}
-  onRouteRequest={(request) => handleHotelRouteRequest(request, index)}
-/>
-
-{routeOwnerIndex === index && hotelRouteLoading && (
-  <p role="status">🚗 Calculating driving route...</p>
-)}
-
-{routeOwnerIndex === index && hotelRouteError && (
-  <p role="alert" style={{ color: "red" }}>
-    ⚠️ {hotelRouteError}
-  </p>
-)}
-
-{routeOwnerIndex === index &&
-  hotelRoute &&
-  mapHotels.some(
-    (hotel) =>
-      hotel.name.trim().toLowerCase() ===
-      (
-        hotelRoute as TransportRouteData & {
-          destination?: { name?: string };
-        }
-      ).destination?.name?.trim().toLowerCase()
-  ) && (
-    <RouteResultCard route={hotelRoute} />
-  )}
-
-
-                    </div>
-                  );
-                })()}
             </div>
             )
 
@@ -1350,7 +1316,28 @@ if (validHotels.length > 0) {
 
         >
 
+          <div className="chat-shortcuts" onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setShortcutsOpen(false);
+          }} onKeyDown={(event) => {
+            if (event.key === "Escape" && shortcutsOpen) {
+              event.preventDefault();
+              setShortcutsOpen(false);
+              shortcutsToggle.current?.focus();
+            }
+          }}>
+            <button ref={shortcutsToggle} className="chat-shortcuts-toggle" type="button"
+              aria-label="Chat shortcuts" aria-expanded={shortcutsOpen} aria-controls="chat-shortcut-actions"
+              disabled={loading} onClick={() => setShortcutsOpen((open) => !open)}>
+              <span aria-hidden="true">{shortcutsOpen ? "×" : "+"}</span>
+            </button>
+            <div id="chat-shortcut-actions" className="chat-shortcut-actions" hidden={!shortcutsOpen}>
+              <button type="button" onClick={() => handleQuickAction("Help me search for hotels in Sri Lanka.")}>Search Hotels</button>
+              <button type="button" onClick={() => handleQuickAction("Help me find a transport provider in Sri Lanka.")}>Find Transport</button>
+            </div>
+          </div>
+
           <input
+            ref={composerInput}
 
             type="text"
 
@@ -1552,9 +1539,24 @@ if (validHotels.length > 0) {
 
               {/* =================================================
 
-                  ADMINISTRATION SECTION
+                  HOTEL AND ADMINISTRATION SECTIONS
 
               ================================================= */}
+
+              <div className="portal-section">
+                <div className="portal-section-content">
+                  <h3>Hotel Portal</h3>
+                  <div className="portal-section-actions">
+                    <button type="button" className="portal-primary-action" onClick={() => {
+                      setPortalOpen(false);
+                      clearHotelStaffSession();
+                      setCurrentView("hotelPortal");
+                    }}>Hotel Login</button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="portal-divider" />
 
               <div className="portal-section">
 
@@ -1627,6 +1629,10 @@ if (validHotels.length > 0) {
               ================================================= */}
 
               <div className="portal-drawer-footer">
+                <button type="button" className="portal-admin-action" onClick={() => {
+                  setPortalOpen(false);
+                  setPayHereOpen(true);
+                }}>PayHere Sandbox</button>
 
                 <span>
 

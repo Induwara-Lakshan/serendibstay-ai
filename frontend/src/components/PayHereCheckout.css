@@ -1,0 +1,72 @@
+.payhere-panel {
+  margin: 0.75rem 1rem;
+  padding: 1rem;
+  border: 1px solid #b7d8ce;
+  border-radius: 12px;
+  background: #f5fbf8;
+  color: #123e34;
+}
+
+.payhere-checkout {
+  max-height: 55vh;
+  overflow: auto;
+}
+
+.payhere-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.payhere-heading h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  color: #123e34;
+}
+
+.payhere-panel fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.75rem;
+}
+
+.payhere-panel label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.payhere-panel input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #95b8ae;
+  border-radius: 6px;
+  background: white;
+  color: #123e34;
+}
+
+.payhere-panel button {
+  padding: 0.5rem 0.85rem;
+  border: 1px solid #16745f;
+  border-radius: 6px;
+  background: #16745f;
+  color: white;
+}
+
+.payhere-panel button[type="submit"] {
+  margin-top: 0.75rem;
+}
+
+.payhere-panel button:disabled {
+  opacity: 0.65;
+}
+
+.payhere-error {
+  color: #952222;
+}

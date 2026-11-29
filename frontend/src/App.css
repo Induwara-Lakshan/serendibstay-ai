@@ -4859,26 +4859,248 @@ body {
 }
 
 
-/* Mobile-only hotel results layout. Desktop styles remain unchanged. */
-@media (max-width: 600px) {
-  .message-row.assistant-row.hotel-results-row {
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: stretch !important;
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
-    box-sizing: border-box;
-  }
+.message-row.assistant-row.hotel-search-row {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
 
-  .message-row.assistant-row.hotel-results-row > .message.assistant,
-  .message-row.assistant-row.hotel-results-row > .message.assistant + div {
-    display: block;
-    flex: none;
-    width: 100% !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-    box-sizing: border-box;
-  }
+.hotel-search-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.hotel-search-table {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid #dcece9;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.hotel-search-table table {
+  width: 100%;
+  min-width: 36rem;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.hotel-search-table th, .hotel-search-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e5efed;
+}
+
+.hotel-search-table thead {
+  position: sticky;
+  top: 0;
+  background: #0f766e;
+  color: white;
+}
+
+.hotel-search-table tbody tr:nth-child(even) {
+  background: #f4f9f8;
+}
+
+.hotel-search-table tbody tr.hotel-search-selected {
+  background: #e5f6ea;
+}
+
+.hotel-search-table button {
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  color: #087065;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  font: inherit;
+}
+
+.hotel-search-table small, .hotel-map-selection span, .hotel-map-selection small {
+  display: block;
+}
+
+.hotel-map-selection {
+  padding: 10px 12px;
+  background: #f0fdfa;
+  color: #14534b;
+}
+
+.hotel-map-load-status {
+  min-height: 1.25em;
+  margin-top: 4px;
+}
+
+.hotel-nearby-control {
+  margin: 10px;
+  padding: 8px 12px;
+  border: 1px solid #b6d7d2;
+  border-radius: 6px;
+  background: #fff;
+  color: #0f5e54;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hotel-map-selection a, .hotel-map-selection button {
+  display: inline-block;
+  margin: 8px 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid #91c7bd;
+  border-radius: 6px;
+  background: white;
+  color: #0f5e54;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-form::before {
+  display: none;
+}
+
+.chat-shortcuts {
+  position: relative;
+  flex: none;
+  z-index: 2;
+}
+
+.chat-form .chat-shortcuts-toggle {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid #b6ddd5;
+  background: #ecfdf9;
+  color: #0f766e;
+  box-shadow: none;
+  font-size: 24px;
+}
+
+.chat-form .chat-shortcuts button::before {
+  content: none;
+}
+
+.chat-shortcut-actions:not([hidden]) {
+  position: absolute;
+  inset: auto auto calc(100% + 8px) 0;
+  display: grid;
+  gap: 4px;
+  min-width: 165px;
+  padding: 6px;
+  border: 1px solid #cce3df;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 6px 24px #143c3926;
+}
+
+.chat-form .chat-shortcut-actions button,
+.hotel-booking-action button,
+.chat-provider-results button {
+  width: auto;
+  height: auto;
+  padding: 8px 12px;
+  border: 1px solid #b6ddd5;
+  border-radius: 8px;
+  background: #ecfdf9;
+  color: #0f655c;
+  box-shadow: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-form .chat-shortcut-actions button {
+  text-align: left;
+}
+
+.hotel-booking-action, .chat-provider-results li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #dcece9;
+  border-radius: 10px;
+  background: #f7fcfb;
+}
+
+.chat-provider-results {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.hotel-booking-action button:disabled, .chat-provider-results button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.hotel-booking-form dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  text-align: left;
+}
+
+.hotel-booking-form dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.room-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.room-option {
+  padding: 1rem;
+  border: 1px solid #c6e2dc;
+  border-radius: 0.75rem;
+  background: #f4fbf9;
+  color: #123c36;
+  overflow-wrap: anywhere;
+}
+
+.room-option img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 0.5rem;
+}
+
+.room-option [aria-pressed="true"],
+.hotel-portal-tabs [aria-pressed="true"] {
+  outline: 2px solid #16745f;
+  outline-offset: 2px;
+}
+
+.hotel-portal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.room-management form {
+  margin: 1.25rem 0;
+}
+
+.room-management form > label,
+.room-management fieldset > label {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.room-management pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 

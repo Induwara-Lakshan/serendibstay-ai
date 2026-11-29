@@ -9,8 +9,5 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5174,
     strictPort: true,
-    allowedHosts: [
-      'circles-tourist-attached-tel.trycloudflare.com',
-    ],
   },
 })

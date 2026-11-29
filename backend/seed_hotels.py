@@ -1,5 +1,6 @@
 from database import SessionLocal
 from models import City, Hotel
+from sri_lanka_districts import PROVINCES
 
 
 # -------------------------------------------------------------------
@@ -17,33 +18,7 @@ from models import City, Hotel
 # Total records: 125 (5 x 25 districts)
 # -------------------------------------------------------------------
 
-PROVINCES = {
-    "Colombo": "Western",
-    "Gampaha": "Western",
-    "Kalutara": "Western",
-    "Kandy": "Central",
-    "Matale": "Central",
-    "Nuwara Eliya": "Central",
-    "Galle": "Southern",
-    "Matara": "Southern",
-    "Hambantota": "Southern",
-    "Jaffna": "Northern",
-    "Kilinochchi": "Northern",
-    "Mannar": "Northern",
-    "Mullaitivu": "Northern",
-    "Vavuniya": "Northern",
-    "Batticaloa": "Eastern",
-    "Ampara": "Eastern",
-    "Trincomalee": "Eastern",
-    "Kurunegala": "North Western",
-    "Puttalam": "North Western",
-    "Anuradhapura": "North Central",
-    "Polonnaruwa": "North Central",
-    "Badulla": "Uva",
-    "Monaragala": "Uva",
-    "Ratnapura": "Sabaragamuwa",
-    "Kegalle": "Sabaragamuwa",
-}
+
 
 # Each item:
 # name, city, district, accommodation_type, address,

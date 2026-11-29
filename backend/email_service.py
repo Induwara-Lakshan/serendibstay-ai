@@ -1,8 +1,8 @@
-from email import message
 import os
 import smtplib
 
 from email.message import EmailMessage
+from html import escape
 from dotenv import load_dotenv
 
 
@@ -13,6 +13,51 @@ SMTP_HOST = os.getenv("SMTP_HOST")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_EMAIL = os.getenv("SMTP_EMAIL")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
+
+
+def send_booking_payment_email(
+    to_email: str,
+    booking_id: int,
+    hotel_name: str,
+    check_in,
+    check_out,
+    total_lkr,
+    payment_url: str,
+):
+    if not all((SMTP_HOST, SMTP_EMAIL, SMTP_PASSWORD)):
+        raise RuntimeError("Booking email SMTP is not configured")
+
+    message = EmailMessage()
+    message["Subject"] = f"Booking #{booking_id} approved - SerendibStay AI"
+    message["From"] = SMTP_EMAIL
+    message["To"] = to_email
+    summary = (
+        f"Hotel: {hotel_name}\n"
+        f"Check-in: {check_in}\n"
+        f"Check-out: {check_out}\n"
+        f"Total: LKR {total_lkr:,.2f}"
+    )
+    message.set_content(
+        f"Your booking #{booking_id} has been approved.\n\n{summary}\n\n"
+        f"Open your booking to check its status or pay:\n{payment_url}\n\n"
+        "This link is for your booking. Keep it private."
+    )
+    message.add_alternative(
+        f"<h2>Booking #{booking_id} approved</h2>"
+        f"<p>{'<br>'.join(escape(line) for line in summary.splitlines())}</p>"
+        f'<p><a href="{escape(payment_url, quote=True)}" '
+        'style="display:inline-block;padding:12px 18px;background:#0f766e;color:#fff;'
+        'border-radius:8px;text-decoration:none">Pay for this booking</a></p>'
+        "<p>If the button does not open, copy this link into your browser:</p>"
+        f'<p style="overflow-wrap:anywhere"><a href="{escape(payment_url, quote=True)}">'
+        f"{escape(payment_url)}</a></p>"
+        "<p>This link is for your booking. Keep it private.</p>",
+        subtype="html",
+    )
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+        server.starttls()
+        server.login(SMTP_EMAIL, SMTP_PASSWORD)
+        server.send_message(message)
 
 
 def send_test_email(to_email: str):
@@ -28,7 +73,7 @@ def send_test_email(to_email: str):
         "The email notification system is working successfully."
     )
 
-    if False:  # TEST MODE: SMTP connection disabled
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
         server.starttls()
 
         server.login(
@@ -36,7 +81,7 @@ def send_test_email(to_email: str):
             SMTP_PASSWORD
         )
 
-        print("[TEST MODE] Email sending blocked")
+        server.send_message(message)
 
     return True
 
@@ -101,10 +146,10 @@ SerendibStay AI
 
     message.set_content(body)
 
-    if False:  # TEST MODE: SMTP connection disabled
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
         server.starttls()
         server.login(SMTP_EMAIL, SMTP_PASSWORD)
-        print("[TEST MODE] Email sending blocked")
+        server.send_message(message)
 
     return True
 
@@ -143,9 +188,9 @@ Thank you for using SerendibStay AI.
 
     message.set_content(body)
 
-    if False:  # TEST MODE: SMTP connection disabled
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
         server.starttls()
         server.login(SMTP_EMAIL, SMTP_PASSWORD)
-        print("[TEST MODE] Email sending blocked")
+        server.send_message(message)
 
     return True

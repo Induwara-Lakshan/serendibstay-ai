@@ -1,6 +1,7 @@
 import json
 
 import os
+import re
 
 import traceback
 
@@ -15,10 +16,34 @@ from mcp.client.streamable_http import streamable_http_client
 from openai import OpenAI
 
 from pydantic import BaseModel, Field
+from sri_lanka_districts import PROVINCES
 
 load_dotenv()
 
 router = APIRouter(prefix="/chat", tags=["AI Chatbot"])
+
+DISTRICT_NAMES = {name.casefold(): name for name in PROVINCES}
+DISTRICT_NAMES.update({
+    "rathnapura": "Ratnapura",
+    "hambanthota": "Hambantota",
+    "mathara": "Matara",
+    "moneragala": "Monaragala",
+    "nuwaraeliya": "Nuwara Eliya",
+})
+
+
+def hotel_search_district(message: str) -> str | None:
+    text = " ".join(message.casefold().split()).rstrip(" ?.!").removeprefix("please ")
+    text = re.sub(r"^(?:show|find|list|search)(?: me| for)? ", "", text)
+    match = re.fullmatch(
+        r"(?:(?:hote|hotels?) (?:(?:in|near|at) )?(?P<after>.+?)"
+        r"|(?P<before>.+?) (?:hote|hotels?))(?: please)?",
+        text,
+    )
+    if match:
+        district = (match["after"] or match["before"]).removesuffix(" district")
+        return DISTRICT_NAMES.get(district)
+    return None
 
 client = OpenAI(
 
@@ -109,6 +134,10 @@ class ChatResponse(BaseModel):
     reply: str
 
     hotels: list[dict] = Field(default_factory=list)
+    show_hotel_reply: bool = False
+
+    transport_providers: list[dict] = Field(default_factory=list)
+    booking_payment_token: str | None = None
 
     transport_route: dict | None = None
 
@@ -158,13 +187,7 @@ def get_mcp_result_text(mcp_result) -> str:
 
     )
 
-def parse_mcp_hotel_results(result_text: str) -> list[dict]:
-    """Extract hotel records from JSON MCP responses, including wrapped results.
-
-    Hotels without coordinates are retained for frontend location-search links.
-    """
-    import math
-
+def mcp_named_records(result_text: str, name_field: str):
     decoder = json.JSONDecoder()
     parsed_values = []
     position = 0
@@ -183,10 +206,10 @@ def parse_mcp_hotel_results(result_text: str) -> list[dict]:
             for item in value:
                 yield from candidates(item, depth + 1)
         elif isinstance(value, dict):
-            if "id" in value and "name" in value:
+            if "id" in value and name_field in value:
                 yield value
             else:
-                for key in ("hotels", "results", "result", "data", "items", "content", "structuredContent"):
+                for key in ("hotels", "providers", "results", "result", "data", "items", "content", "structuredContent"):
                     if key in value:
                         yield from candidates(value[key], depth + 1)
                 if value.get("type") == "text" and isinstance(value.get("text"), str):
@@ -200,40 +223,47 @@ def parse_mcp_hotel_results(result_text: str) -> list[dict]:
             except json.JSONDecodeError:
                 pass
 
-    hotels_by_id = {}
     for value in parsed_values:
-        for hotel in candidates(value):
-            hotel_id = hotel.get("id")
-            name = hotel.get("name")
-            if (not isinstance(hotel_id, int) or isinstance(hotel_id, bool)
-                    or not isinstance(name, str) or not name.strip()):
-                continue
-            try:
-                lat = float(hotel["latitude"]) if hotel.get("latitude") is not None else None
-                lon = float(hotel["longitude"]) if hotel.get("longitude") is not None else None
-                if (lat is None or lon is None or not math.isfinite(lat)
-                        or not math.isfinite(lon)
-                        or not (-90 <= lat <= 90 and -180 <= lon <= 180)):
-                    lat, lon = None, None
-            except (TypeError, ValueError, OverflowError):
-                lat, lon = None, None
-            hotels_by_id[hotel_id] = {
-                "id": hotel_id,
-                "name": name,
-                "address": hotel.get("address"),
-                "district": hotel.get("district"),
-                "latitude": lat,
-                "longitude": lon,
+        yield from candidates(value)
 
-                # Additional hotel information
-                "description": hotel.get("description"),
-                "accommodation_type": hotel.get("accommodation_type"),
-                "price_per_night": hotel.get("price_per_night"),
-                "rating": hotel.get("rating"),
-                "available": hotel.get("available"),
-                "registration_no": hotel.get("registration_no"),
-                "licence_no": hotel.get("licence_no"),
-            }
+
+def parse_mcp_hotel_results(result_text: str) -> list[dict]:
+    """Return hotel records, including those without valid map coordinates."""
+    import math
+
+    hotels_by_id = {}
+    for hotel in mcp_named_records(result_text, "name"):
+        hotel_id = hotel.get("id")
+        name = hotel.get("name")
+        if (not isinstance(hotel_id, int) or isinstance(hotel_id, bool)
+                or not isinstance(name, str) or not name.strip()):
+            continue
+        try:
+            lat = float(hotel["latitude"]) if hotel.get("latitude") is not None else None
+            lon = float(hotel["longitude"]) if hotel.get("longitude") is not None else None
+            if (lat is None or lon is None or not math.isfinite(lat)
+                    or not math.isfinite(lon)
+                    or not (-90 <= lat <= 90 and -180 <= lon <= 180)):
+                lat, lon = None, None
+        except (TypeError, ValueError, OverflowError):
+            lat, lon = None, None
+        hotels_by_id[hotel_id] = {
+            "id": hotel_id,
+            "name": name,
+            "address": hotel.get("address"),
+            "district": hotel.get("district"),
+            "latitude": lat,
+            "longitude": lon,
+
+            # Additional hotel information
+            "description": hotel.get("description"),
+            "accommodation_type": hotel.get("accommodation_type"),
+            "price_per_night": hotel.get("price_per_night"),
+            "rating": hotel.get("rating"),
+            "available": hotel.get("available"),
+            "registration_no": hotel.get("registration_no"),
+            "licence_no": hotel.get("licence_no"),
+        }
     return list(hotels_by_id.values())
 
 def parse_mcp_transport_route(result_text: str) -> dict | None:
@@ -469,6 +499,11 @@ HOTEL VISIBILITY AND VERIFICATION RULES:
 - Never bypass Hotel MCP tools by requesting private admin endpoints.
 
 For hotel bookings:
+- Ask for check-in, check-out, adult count and child count. Call check_room_availability
+  before offering rooms. Show the returned room type, AC status, capacity, quantity,
+  availability, full stay price and cancellation policy. Never invent room data.
+- Ask the customer to choose an available option. Use the returned room ID, quantity,
+  and exact total when calling create_booking after customer confirmation.
 - A successfully created pending booking is a request, not a confirmed reservation.
 - Never say a room is reserved or confirmed unless the booking system
   explicitly reports a confirmed reservation backed by availability.
@@ -722,6 +757,17 @@ async def chat(request: ChatRequest):
 
                 await hotel_session.initialize()
 
+                district = hotel_search_district(request.message) if request.route_selection is None else None
+                if district:
+                    result = await hotel_session.call_tool(
+                        "get_hotels_by_district", {"district_name": district}
+                    )
+                    hotels = parse_mcp_hotel_results(get_mcp_result_text(result))
+                    return ChatResponse(
+                        reply=f"Hotels in {district}." if hotels else f"No hotel results are available for {district} right now.",
+                        hotels=hotels,
+                    )
+
                 hotel_tools = await get_openai_tools(hotel_session)
 
                 hotel_tool_names = {
@@ -857,6 +903,9 @@ async def chat(request: ChatRequest):
                         # map data from booking actions or transport results.
 
                         map_hotels_by_id: dict[int, dict] = {}
+                        show_hotel_reply = bool(re.search(r"\bbook(?:ing)?\b|@", request.message, re.IGNORECASE))
+                        providers_by_id: dict[int, dict] = {}
+                        payment_token = None
 
                         transport_route_data: dict | None = None
 
@@ -897,6 +946,9 @@ async def chat(request: ChatRequest):
                                     reply="I could not generate a response.",
 
                                     hotels=list(map_hotels_by_id.values()),
+                                    show_hotel_reply=show_hotel_reply or payment_token is not None,
+                                    transport_providers=list(providers_by_id.values()),
+                                    booking_payment_token=payment_token,
 
                                     transport_route=transport_route_data,
 
@@ -923,6 +975,9 @@ async def chat(request: ChatRequest):
                                     ),
 
                                     hotels=list(map_hotels_by_id.values()),
+                                    show_hotel_reply=show_hotel_reply or payment_token is not None,
+                                    transport_providers=list(providers_by_id.values()),
+                                    booking_payment_token=payment_token,
 
                                     transport_route=transport_route_data,
 
@@ -992,7 +1047,22 @@ async def chat(request: ChatRequest):
 
                                     result_text = get_mcp_result_text(mcp_result)
 
+                                    if tool_name == "create_booking":
+                                        try:
+                                            booking_result = json.loads(result_text)
+                                        except json.JSONDecodeError:
+                                            booking_result = None
+                                        if isinstance(booking_result, dict):
+                                            token = booking_result.pop("payment_token", None)
+                                            if isinstance(token, str):
+                                                payment_token = token
+                                            result_text = json.dumps(booking_result)
+                                        else:
+                                            result_text = json.dumps({"error": "Booking tool returned an unexpected response"})
+
                                     if tool_name in hotel_read_tools and not mcp_result.is_error:
+                                        if tool_name == "get_hotel":
+                                            show_hotel_reply = True
 
                                         parsed_hotels = parse_mcp_hotel_results(result_text)
                                         print(
@@ -1017,6 +1087,19 @@ async def chat(request: ChatRequest):
                                     )
 
                                     # Extract location candidates
+                                    if tool_name in {"search_transport", "get_transport_provider"} and not mcp_result.is_error:
+                                        for provider in mcp_named_records(result_text, "provider_name"):
+                                            provider_id = provider.get("id")
+                                            name = provider.get("provider_name")
+                                            if type(provider_id) is not int or not isinstance(name, str) or not name.strip():
+                                                continue
+                                            providers_by_id[provider_id] = {
+                                                "id": provider_id,
+                                                "provider_name": name,
+                                                "vehicle_type": provider.get("vehicle_type"),
+                                                "passenger_capacity": provider.get("passenger_capacity"),
+                                                "requestable": provider.get("approved") is True and provider.get("available") is True,
+                                            }
 
                                     # when clarification is required.
 
@@ -1133,6 +1216,9 @@ async def chat(request: ChatRequest):
                             ),
 
                             hotels=list(map_hotels_by_id.values()),
+                            show_hotel_reply=show_hotel_reply or payment_token is not None,
+                            transport_providers=list(providers_by_id.values()),
+                            booking_payment_token=payment_token,
 
                             transport_route=transport_route_data,
 

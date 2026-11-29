@@ -1,0 +1,45 @@
+.admin-staff-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr);
+  align-items: start;
+  gap: 1rem;
+}
+
+.admin-staff-form { margin-top: 0.9rem; }
+.admin-staff input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #b7d0c5;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: var(--review-ink);
+  font: inherit;
+  color-scheme: light;
+}
+
+.admin-staff input:focus-visible { outline: 2px solid #126a58; outline-offset: 2px; }
+.admin-staff-invite { background: #edf7f1; border: 1px solid var(--review-border); border-radius: 0.65rem; padding: 0.85rem; margin-top: 1rem; }
+.admin-staff .admin-staff-invite h4 { margin-top: 0; }
+.admin-staff-invite label { display: grid; gap: 0.3rem; margin: 0.7rem 0; font-weight: 600; }
+.admin-staff-accounts { list-style: none; margin: 0; padding: 0; }
+.admin-staff-accounts li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  padding: 0.8rem 0;
+  border-top: 1px solid var(--review-border);
+  overflow-wrap: anywhere;
+}
+
+.admin-staff-email { display: block; color: var(--review-muted); margin-top: 0.2rem; }
+.admin-staff-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem; }
+.admin-staff button.admin-staff-disable { color: #833c30; border-color: #e1c1ba; }
+.admin-staff button.admin-staff-disable:hover:not(:disabled) { background: #f8eae5; }
+
+@media (max-width: 720px) {
+  .admin-staff-layout { grid-template-columns: minmax(0, 1fr); }
+}

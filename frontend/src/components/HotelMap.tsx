@@ -7,7 +7,7 @@ import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
 import markerIcon from "leaflet/dist/images/marker-icon.png";
 import markerShadow from "leaflet/dist/images/marker-shadow.png";
 
-const API_BASE_URL = "http://127.0.0.1:8011";
+const API_BASE_URL = "http://127.0.0.1:8001";
 
 const hotelMarkerIcon = L.icon({
   iconUrl: markerIcon,
