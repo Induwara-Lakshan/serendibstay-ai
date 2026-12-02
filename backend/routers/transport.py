@@ -446,6 +446,7 @@ def accept_logged_in_provider_request(
             TransportRequest.id == request_id,
             TransportRequest.provider_id == current_provider.id,
         )
+        .with_for_update()
         .first()
     )
 
@@ -455,10 +456,14 @@ def accept_logged_in_provider_request(
             detail="Transport request not found for this provider",
         )
 
+    if transport_request.status == "accepted":
+        return {"message": "Transport request already accepted", "request_id": request_id,
+                "provider_id": current_provider.id, "status": "accepted"}
     if transport_request.status != "pending":
         raise HTTPException(
-            status_code=400,
-            detail=f"Transport request is already {transport_request.status}",
+            status_code=409,
+            detail={"message": f"Transport request is already {transport_request.status}",
+                    "status": transport_request.status},
         )
 
     transport_request.status = "accepted"
@@ -508,6 +513,7 @@ def reject_logged_in_provider_request(
             TransportRequest.id == request_id,
             TransportRequest.provider_id == current_provider.id,
         )
+        .with_for_update()
         .first()
     )
 
@@ -517,10 +523,14 @@ def reject_logged_in_provider_request(
             detail="Transport request not found for this provider",
         )
 
+    if transport_request.status == "rejected":
+        return {"message": "Transport request already rejected", "request_id": request_id,
+                "provider_id": current_provider.id, "status": "rejected"}
     if transport_request.status != "pending":
         raise HTTPException(
-            status_code=400,
-            detail=f"Transport request is already {transport_request.status}",
+            status_code=409,
+            detail={"message": f"Transport request is already {transport_request.status}",
+                    "status": transport_request.status},
         )
 
     transport_request.status = "rejected"

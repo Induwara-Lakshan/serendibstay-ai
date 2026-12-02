@@ -93,7 +93,7 @@ class PayHereCheckoutRequest(BaseModel):
     customer_address: str = Field(min_length=3, max_length=255)
     customer_city: str = Field(min_length=2, max_length=100)
     customer_country: str = Field(default="Sri Lanka", min_length=2, max_length=100)
-
+ 
 
     check_in: date
     check_out: date
@@ -114,6 +114,7 @@ class BookingPaymentAccess(BaseModel):
 
 
 class ApprovedBookingCheckout(BookingPaymentAccess):
+    resume_sandbox_checkout: bool = False
     customer_phone: str = Field(pattern=r"^\+?[0-9]{9,15}$")
     customer_address: str = Field(min_length=3, max_length=255)
     customer_city: str = Field(min_length=2, max_length=100)
@@ -136,6 +137,9 @@ def get_booking_payment_status(data: BookingPaymentAccess, response: Response, d
     hold_expired = booking.status == "approved" and not active_hold(booking) and (
         payment is None or payment.status != "pending"
     )
+    ready = (os.getenv("PAYHERE_SANDBOX", "").lower() == "true"
+             and booking.status == "approved" and booking.approved_total_lkr is not None
+             and booking.check_in is not None and booking.check_in >= today_in_colombo() and active_hold(booking))
     return {
         "id": booking.id,
         "hotel_name": hotel.name,
@@ -145,17 +149,13 @@ def get_booking_payment_status(data: BookingPaymentAccess, response: Response, d
         "hold_expires_at": booking.hold_expires_at,
         "payment_status": payment.status if payment else None,
         "total_lkr": str(booking.approved_total_lkr) if booking.approved_total_lkr else None,
-        "payable": (
-            os.getenv("PAYHERE_SANDBOX", "").lower() == "true"
-            and booking.status == "approved" and booking.approved_total_lkr is not None
-            and booking.check_in is not None and booking.check_in >= today_in_colombo() and active_hold(booking)
-            and (payment is None or payment.status in ("failed", "cancelled"))
-        ),
+        "payable": ready and (payment is None or payment.status in ("failed", "cancelled")),
+        "resumable": ready and resumable_sandbox_payment(payment, booking.approved_total_lkr),
     }
 
 
 @router.post("/booking-checkout", status_code=status.HTTP_201_CREATED)
-def checkout_approved_booking(data: ApprovedBookingCheckout, db: Session = Depends(get_db)):
+def checkout_approved_booking(data: ApprovedBookingCheckout, response: Response, db: Session = Depends(get_db)):
     require_sandbox()
     payment_urls = get_payhere_urls()
     merchant_id = os.getenv("PAYHERE_MERCHANT_ID", "").strip()
@@ -168,11 +168,18 @@ def checkout_approved_booking(data: ApprovedBookingCheckout, db: Session = Depen
         lock_hotel(db, hotel.id)
     amount = booking.approved_total_lkr
     if (booking.status != "approved" or amount is None or not booking.check_in
-            or booking.check_in < today_in_colombo() or not active_hold(booking)
-            or (previous_payment and previous_payment.status not in ("failed", "cancelled"))):
+            or booking.check_in < today_in_colombo() or not active_hold(booking)):
         raise HTTPException(status_code=409, detail="Booking is not ready for a new payment")
 
-    order_id = f"BOOKING-{uuid.uuid4().hex}"
+    if data.resume_sandbox_checkout:
+        if not resumable_sandbox_payment(previous_payment, amount):
+            raise HTTPException(status_code=409, detail="This Sandbox checkout cannot be reopened")
+        order_id = previous_payment.order_id
+        response.status_code = 200
+    else:
+        if previous_payment and previous_payment.status not in ("failed", "cancelled"):
+            raise HTTPException(status_code=409, detail="A checkout has already started for this booking")
+        order_id = f"BOOKING-{uuid.uuid4().hex}"
     first_name, last_name = split_customer_name(booking.customer_name)
     checkout = {
         "checkout_url": "https://sandbox.payhere.lk/pay/checkout",
@@ -194,9 +201,15 @@ def checkout_approved_booking(data: ApprovedBookingCheckout, db: Session = Depen
         "items": f"Booking #{booking.id} - {hotel.name}",
         "booking_id": booking.id,
     }
-    db.add(Payment(booking_id=booking.id, order_id=order_id, amount=amount, currency="LKR", status="pending"))
-    db.commit()
+    if not data.resume_sandbox_checkout:
+        db.add(Payment(booking_id=booking.id, order_id=order_id, amount=amount, currency="LKR", status="pending"))
+        db.commit()
     return checkout
+
+
+def resumable_sandbox_payment(payment: Payment | None, amount: Decimal | None) -> bool:
+    return (payment is not None and payment.status == "pending" and not payment.payhere_payment_id
+            and payment.order_id.startswith("BOOKING-") and payment.amount == amount and payment.currency == "LKR")
 
 
 def calculate_demo_amount(hotel_id: int, check_in: date, check_out: date):
@@ -351,8 +364,8 @@ def create_payhere_checkout(
     data: PayHereCheckoutRequest,
     db: Session = Depends(get_db)
 ):
-
-
+   
+    
     require_sandbox()
     payment_urls = get_payhere_urls()
 
@@ -434,7 +447,7 @@ def create_payhere_checkout(
         merchant_secret=merchant_secret
     )
 
-
+   
     return {
     "checkout_url": "https://sandbox.payhere.lk/pay/checkout",
     "merchant_id": merchant_id,
@@ -546,7 +559,7 @@ async def payhere_notify(
             detail="Payment currency mismatch"
         )
 
-
+   
     payhere_payment_id = str(form.get("payment_id", "")).strip()
 
     if status_code == "2":
@@ -577,7 +590,7 @@ async def payhere_notify(
                 detail="Payment order not found"
             )
 
-
+        
         if (
             not received_amount.is_finite()
             or received_amount != locked_payment.amount
@@ -589,7 +602,7 @@ async def payhere_notify(
                 detail="Payment amount or currency mismatch"
             )
 
-
+  
         booking = db.query(Booking).filter(
             Booking.id == locked_payment.booking_id
         ).with_for_update().first()
@@ -604,7 +617,7 @@ async def payhere_notify(
             db.rollback()
             return {"message": "Payment already processed"}
 
-
+        
         if new_payment_status == "success" and not payhere_payment_id:
             raise HTTPException(
                 status_code=400,
@@ -645,3 +658,4 @@ async def payhere_notify(
         )
 
     return {"message": "Payment notification processed successfully"}
+

@@ -136,6 +136,17 @@ async def create_booking(
 
 
 @mcp.tool()
+async def get_hotel_room_catalog(hotel_id: int) -> dict:
+    """List published room types, AC, beds, capacity and nightly prices without travel dates."""
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            response = await client.get(f"{API_BASE_URL}/rooms/catalog/{hotel_id}")
+            return api_error(response) if response.is_error else response.json()
+    except httpx.RequestError:
+        return {"error": "Room details are currently unreachable"}
+
+
+@mcp.tool()
 async def check_room_availability(
     hotel_id: int, check_in: str, check_out: str, adults: int, children: int = 0,
 ) -> dict:

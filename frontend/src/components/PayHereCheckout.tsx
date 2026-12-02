@@ -22,6 +22,7 @@ type BookingPayment = {
   payment_status: string | null;
   total_lkr: string | null;
   payable: boolean;
+  resumable: boolean;
 };
 
 function nextDate(value: string) {
@@ -120,6 +121,8 @@ export function BookingPaymentCard({ token, openCheckoutByDefault = false }: {
   const [booking, setBooking] = useState<BookingPayment | null>(null);
   const [error, setError] = useState("");
   const [checkoutOpen, setCheckoutOpen] = useState(openCheckoutByDefault);
+  const [checkoutPrepared, setCheckoutPrepared] = useState(false);
+  const [resume, setResume] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [checking, setChecking] = useState(true);
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
@@ -156,7 +159,9 @@ export function BookingPaymentCard({ token, openCheckoutByDefault = false }: {
     };
   }, [token, refresh]);
 
-  const showCheckout = checkoutOpen && booking?.payable && !error;
+  const showCheckout = checkoutOpen && !error && (
+    booking?.payable || (booking?.resumable && resume) || (checkoutPrepared && booking?.payment_status === "pending")
+  );
 
   return (
     <section className="payhere-panel" aria-label="Booking payment">
@@ -172,9 +177,13 @@ export function BookingPaymentCard({ token, openCheckoutByDefault = false }: {
             : booking.status === "rejected" ? "Declined by the hotel"
             : booking.status === "expired" ? "Payment hold expired. Request a room again."
             : booking.status === "cancelled" ? "Booking cancelled" : "Awaiting hotel approval"}</p>
-          {booking.payment_status === "pending" && (
-            <p>A PayHere checkout was already started for this booking. If that tab is still open, return to it. The booking status updates when PayHere confirms the result.</p>
+          {booking.payment_status === "pending" && !checkoutPrepared && (
+            <p>Awaiting a payment result. If PayHere closed before you entered card details, reopen the existing Sandbox checkout below.</p>
           )}
+          {booking.resumable && !showCheckout && !error && <button type="button" onClick={() => {
+            setResume(true);
+            setCheckoutOpen(true);
+          }}>Reopen PayHere Sandbox</button>}
           {booking.status === "approved" && booking.payment_status !== "pending" && booking.hold_expires_at && (
             <p>Pay before {new Date(booking.hold_expires_at).toLocaleString("en-LK", { timeZone: "Asia/Colombo" })} Sri Lanka time.</p>
           )}
@@ -204,7 +213,9 @@ export function BookingPaymentCard({ token, openCheckoutByDefault = false }: {
         </>
       )}
       {showCheckout && booking && (
-        <PayHereCheckout booking={{ ...booking, token }} onClose={() => {
+        <PayHereCheckout booking={{ ...booking, token }} resume={resume} onPrepared={() => setCheckoutPrepared(true)} onClose={() => {
+          setCheckoutPrepared(false);
+          setResume(false);
           setCheckoutOpen(false);
           setRefresh((value) => value + 1);
         }} />
@@ -213,16 +224,22 @@ export function BookingPaymentCard({ token, openCheckoutByDefault = false }: {
   );
 }
 
-export default function PayHereCheckout({ onClose, booking }: {
+export default function PayHereCheckout({ onClose, booking, onPrepared, resume = false }: {
   onClose: () => void;
   booking?: BookingPayment & { token: string };
+  onPrepared?: () => void;
+  resume?: boolean;
 }) {
   const [hotel, setHotel] = useState<DemoHotel | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [billing, setBilling] = useState<Record<string, string> | null>(null);
+  const [prepared, setPrepared] = useState<Checkout | null>(null);
   const [checkIn, setCheckIn] = useState("");
   const [checkOut, setCheckOut] = useState("");
   const submitting = useRef(false);
+  const gatewayForm = useRef<HTMLFormElement>(null);
+  const gatewaySubmitted = useRef(false);
   const today = new Date().toLocaleDateString("en-CA");
   const earliestCheckOut = nextDate(checkIn || today);
   const nights = (Date.parse(checkOut) - Date.parse(checkIn)) / 86_400_000;
@@ -251,17 +268,29 @@ export default function PayHereCheckout({ onClose, booking }: {
     return () => controller.abort();
   }, [booking]);
 
-  async function submitBooking(event: FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (prepared && gatewayForm.current && !gatewaySubmitted.current) {
+      gatewaySubmitted.current = true;
+      gatewayForm.current.requestSubmit();
+    }
+  }, [prepared]);
+
+  function reviewBilling(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if ((!hotel && !booking) || submitting.current) return;
+    if ((!hotel && !booking) || submitting.current || prepared) return;
     if (!booking && !(nights > 0)) {
       setError("Check-out must be after check-in.");
       return;
     }
 
-    const details = Object.fromEntries(
+    setBilling(Object.fromEntries(
       Array.from(new FormData(event.currentTarget), ([name, value]) => [name, String(value).trim()]),
-    );
+    ));
+    setError("");
+  }
+
+  async function openGateway() {
+    if (!billing || submitting.current || prepared) return;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -270,32 +299,18 @@ export default function PayHereCheckout({ onClose, booking }: {
       const response = await fetch(`${api}/${booking ? "booking-checkout" : "checkout"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...details, ...(booking ? { token: booking.token } : { hotel_id: hotel?.hotel_id }) }),
+        body: JSON.stringify({ ...billing, ...(booking ? { token: booking.token, resume_sandbox_checkout: resume } : { hotel_id: hotel?.hotel_id }) }),
       });
       const checkout = await readResponse<Checkout>(response);
       if (checkout?.checkout_url !== sandboxUrl || paymentFields.some((key) => !checkout[key])) {
         throw new Error("The server returned an incomplete sandbox checkout.");
       }
 
-      const form = document.createElement("form");
-      form.method = "POST";
-      form.action = sandboxUrl;
-      form.hidden = true;
-      for (const key of paymentFields) {
-        const input = document.createElement("input");
-        input.type = "hidden";
-        input.name = key;
-        input.value = checkout[key];
-        form.append(input);
-      }
-      document.body.append(form);
-      try {
-        form.submit();
-      } finally {
-        form.remove();
-      }
+      setPrepared(checkout);
+      onPrepared?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to start sandbox checkout.");
+    } finally {
       submitting.current = false;
       setBusy(false);
     }
@@ -309,8 +324,20 @@ export default function PayHereCheckout({ onClose, booking }: {
       </div>
       {error && <p role="alert" className="payhere-error">{error}</p>}
       {!hotel && !booking && !error && <p role="status">Loading the sandbox hotel…</p>}
-      {(hotel || booking) && (
-        <form onSubmit={submitBooking}>
+      {prepared ? (
+        <form ref={gatewayForm} action={sandboxUrl} method="post" target="_self">
+          {paymentFields.map((key) => <input key={key} type="hidden" name={key} value={prepared[key]} />)}
+          <p role="status">Opening PayHere Sandbox. Use the button below if this page stays open.</p>
+          <button type="submit">Continue to PayHere Sandbox</button>
+        </form>
+      ) : billing ? (
+        <div>
+          <p>Billing details are ready. Open PayHere Sandbox to enter the test payment details.</p>
+          <button type="button" disabled={busy} onClick={() => void openGateway()}>{busy ? "Opening PayHere…" : "Open PayHere Sandbox"}</button>{" "}
+          <button type="button" disabled={busy} onClick={() => { setBilling(null); setError(""); }}>Edit billing details</button>
+        </div>
+      ) : (hotel || booking) && (
+        <form onSubmit={reviewBilling}>
           <p><strong>{booking?.hotel_name ?? hotel?.hotel_name}</strong> · LKR {booking
             ? Number(booking.total_lkr).toFixed(2)
             : `${Number(hotel?.price_per_night).toFixed(2)} per night`}</p>
@@ -337,7 +364,7 @@ export default function PayHereCheckout({ onClose, booking }: {
             <label>Country<input name="customer_country" autoComplete="country-name" defaultValue="Sri Lanka" minLength={2} maxLength={100} required /></label>
           </fieldset>
           {!booking && hotel && nights > 0 && <p><strong>Demo total</strong> · LKR {(nights * Number(hotel.price_per_night)).toFixed(2)}</p>}
-          <button type="submit" disabled={busy}>{busy ? "Opening PayHere…" : "Continue to PayHere Sandbox"}</button>
+          <button type="submit" disabled={busy}>Review billing details</button>
         </form>
       )}
     </section>

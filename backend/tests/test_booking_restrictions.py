@@ -111,7 +111,9 @@ class BookingRestrictionTests(unittest.TestCase):
         booking = self.booking_payload(hotel_id)
         dates = {"check_in": booking["check_in"], "check_out": booking["check_out"]}
         path = f"/rooms/availability/{hotel_id}"
+        catalog_path = f"/rooms/catalog/{hotel_id}"
         self.assertEqual(self.client.get(path, params=dates).json()["status"], "not_open")
+        self.assertEqual(self.client.get(catalog_path).json()["rooms"], [])
         room = self.client.post("/rooms/staff/types", json={
             "name": "Family Room", "air_conditioned": True, "capacity": 4, "beds": "Two doubles",
             "nightly_lkr": "8000.00", "stock": 2,
@@ -120,7 +122,14 @@ class BookingRestrictionTests(unittest.TestCase):
         room_id = room.json()["id"]
         self.assertEqual(self.client.post("/rooms/staff/submit", json={"policy": "Pay after approval"}).status_code, 200)
         self.assertEqual(self.client.get(path, params=dates).json()["status"], "not_open")
+        self.assertEqual(self.client.get(catalog_path).json()["status"], "not_open")
         self.assertEqual(self.client.post(f"/rooms/admin/{hotel_id}/review", json={"decision": "approved"}).status_code, 200)
+        catalog_room = self.client.get(catalog_path).json()["rooms"][0]
+        self.assertEqual(catalog_room["beds"], "Two doubles")
+        self.assertEqual(catalog_room["capacity"], 4)
+        self.assertTrue(catalog_room["air_conditioned"])
+        self.assertNotIn("stock", catalog_room)
+        self.assertNotIn("rooms_left", catalog_room)
         block = self.client.post(f"/rooms/staff/types/{room_id}/blocks", json={
             "start_date": dates["check_in"], "end_date": dates["check_out"], "quantity": 1, "reason": "phone",
         })

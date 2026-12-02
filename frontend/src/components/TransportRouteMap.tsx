@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { MapContainer, Marker as LeafletMarker, Polyline, Tooltip, useMap as useLeafletMap } from "react-leaflet";
+import ResilientTileLayer from "./ResilientTileLayer";
+import GoogleMapAvailability from "./GoogleMapAvailability";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APIProvider, Map, Marker, useMap } from "@vis.gl/react-google-maps";
 
 interface Location {
@@ -49,9 +52,22 @@ function RouteOverlay({ positions }: { positions: LatLng[] }) {
   return null;
 }
 
+function FitLeafletRoute({ positions }: { positions: LatLng[] }) {
+  const map = useLeafletMap();
+  useEffect(() => {
+    if (positions.length >= 2) {
+      map.fitBounds(positions.map(({ lat, lng }) => [lat, lng]), { padding: [35, 35] });
+    }
+  }, [map, positions]);
+  return null;
+}
+
 const API_BASE_URL = "http://127.0.0.1:8001";
 
 export default function TransportRouteMap({ route, onRouteChange }: Props) {
+  const [mapUnavailable, setMapUnavailable] = useState(false);
+  const [tilesLoaded, setTilesLoaded] = useState(false);
+  const useBackupMap = useCallback(() => setMapUnavailable(true), []);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
   const [pickup, setPickup] = useState(route.pickup);
   const [destination, setDestination] = useState(route.destination);
@@ -110,10 +126,9 @@ export default function TransportRouteMap({ route, onRouteChange }: Props) {
     });
   }, [calculatedRoute, pickupName, destinationName, onRouteChange]);
 
-  const movePin = async (target: "pickup" | "destination", point: google.maps.LatLng | null) => {
+  const movePin = async (target: "pickup" | "destination", point: LatLng | null) => {
     if (!point) return;
-    const lat = point.lat();
-    const lng = point.lng();
+    const { lat, lng } = point;
     const current = target === "pickup" ? pickup : destination;
     if (lat === current.latitude && lng === current.longitude) return;
 
@@ -170,8 +185,6 @@ export default function TransportRouteMap({ route, onRouteChange }: Props) {
     lng: destination.longitude,
   };
 
-  if (!apiKey) return <p>Google Maps API Key is missing.</p>;
-
   return (
     <div style={{ width: "100%", minWidth: 0, boxSizing: "border-box" }}>
       <div style={{ marginBottom: 12 }}>
@@ -190,18 +203,38 @@ export default function TransportRouteMap({ route, onRouteChange }: Props) {
         }}
       >
         
-<APIProvider apiKey={apiKey} libraries={["places"]}>
+{!apiKey || mapUnavailable ? (
+  <MapContainer center={pickupPosition} zoom={12} style={{ width: "100%", height: "100%" }}>
+    <ResilientTileLayer />
+    {(["pickup", "destination"] as const).map((target) => (
+      <LeafletMarker
+        key={target}
+        position={target === "pickup" ? pickupPosition : destinationPosition}
+        draggable
+        eventHandlers={{ dragend: (event) => void movePin(target, event.target.getLatLng()) }}
+      >
+        <Tooltip permanent>{target === "pickup" ? pickupName : destinationName}</Tooltip>
+      </LeafletMarker>
+    ))}
+    <Polyline positions={positions} pathOptions={{ color: "#2563eb", weight: 5 }} />
+    <FitLeafletRoute positions={positions} />
+  </MapContainer>
+) : (
+<APIProvider apiKey={apiKey} libraries={["places"]} onError={useBackupMap}>
+  <GoogleMapAvailability tilesLoaded={tilesLoaded} onUnavailable={useBackupMap} />
   <Map
     defaultCenter={pickupPosition}
     defaultZoom={12}
+    onTilesLoaded={() => setTilesLoaded(true)}
     gestureHandling="cooperative"
     style={{ width: "100%", height: "100%" }}
   >
-    <Marker position={pickupPosition} title={`Pickup: ${pickupName}`} label="A" draggable onDragEnd={(event) => void movePin("pickup", event.latLng)} />
-    <Marker position={destinationPosition} title={`Destination: ${destinationName}`} label="B" draggable onDragEnd={(event) => void movePin("destination", event.latLng)} />
+    <Marker position={pickupPosition} title={`Pickup: ${pickupName}`} label="A" draggable onDragEnd={(event) => void movePin("pickup", event.latLng?.toJSON() ?? null)} />
+    <Marker position={destinationPosition} title={`Destination: ${destinationName}`} label="B" draggable onDragEnd={(event) => void movePin("destination", event.latLng?.toJSON() ?? null)} />
     <RouteOverlay positions={positions} />
   </Map>
 </APIProvider>
+)}
 
       </div>
     </div>

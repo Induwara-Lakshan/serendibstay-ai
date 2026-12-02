@@ -113,6 +113,28 @@ def room_data(room):
     return {key: getattr(room, key) for key in RoomDetails.model_fields} | {"id": room.id}
 
 
+def public_room(room):
+    data = room_data(room)
+    del data["stock"], data["active"]
+    return data | {"nightly_lkr": str(room.nightly_lkr)}
+
+
+def listed_rooms(db, hotel_id):
+    return db.query(RoomType).filter_by(hotel_id=hotel_id, active=True).order_by(RoomType.nightly_lkr, RoomType.id)
+
+
+@router.get("/catalog/{hotel_id}")
+def room_catalog(hotel_id: int, db: Session = Depends(get_db)):
+    hotel = db.get(Hotel, hotel_id)
+    if hotel is None:
+        raise HTTPException(404, "Hotel not found")
+    setup = db.get(RoomSetup, hotel_id)
+    if not online(hotel, setup):
+        return {"status": "not_open", "hotel_name": hotel.name, "rooms": []}
+    return {"status": "open", "hotel_name": hotel.name, "policy": setup.policy,
+            "rooms": [public_room(room) for room in listed_rooms(db, hotel_id)]}
+
+
 def audit(db, hotel_id, actor, action, **details):
     db.add(RoomAudit(hotel_id=hotel_id, actor=actor, action=action,
                      details=json.dumps(details, default=str)))
@@ -131,12 +153,10 @@ def availability(hotel_id: int, check_in: date, check_out: date, adults: int = 1
     if not online(hotel, setup):
         return {"status": "not_open", "rooms": []}
     options = []
-    for room in db.query(RoomType).filter_by(hotel_id=hotel_id, active=True).order_by(RoomType.nightly_lkr):
+    for room in listed_rooms(db, hotel_id):
         quantity = (adults + children + room.capacity - 1) // room.capacity
         left = max(0, room.stock - reserved_peak(db, room.id, check_in, check_out))
-        public = room_data(room)
-        del public["stock"], public["active"]
-        options.append(public | {
+        options.append(public_room(room) | {
             "rooms_left": left, "recommended_quantity": quantity,
             "total_lkr": str(room.nightly_lkr * quantity * (check_out - check_in).days),
         })

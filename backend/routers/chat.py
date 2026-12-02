@@ -499,6 +499,12 @@ HOTEL VISIBILITY AND VERIFICATION RULES:
 - Never bypass Hotel MCP tools by requesting private admin endpoints.
 
 For hotel bookings:
+- For questions about room types, AC or Non-AC, beds, capacity or nightly prices,
+  identify the hotel from hotel search results and call get_hotel_room_catalog.
+  Mention the bed configuration separately from guest capacity. You do not need dates
+  to describe room types. Show the configured nightly price when relevant.
+- The catalogue does not establish availability. If the guest wants to know what
+  is available, ask for their stay dates and guest count and check live availability.
 - Ask for check-in, check-out, adult count and child count. Call check_room_availability
   before offering rooms. Show the returned room type, AC status, capacity, quantity,
   availability, full stay price and cancellation policy. Never invent room data.

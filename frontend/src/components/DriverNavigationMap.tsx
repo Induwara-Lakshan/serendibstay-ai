@@ -1,9 +1,8 @@
+import ResilientTileLayer from "./ResilientTileLayer";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  MapContainer,
-  TileLayer,
-  Marker,
+  MapContainer, Marker,
   Circle,
   Popup,
   Polyline,
@@ -44,7 +43,24 @@ type GeocodeCandidate = {
   name: string;
   latitude: number;
   longitude: number;
+  district?: string | null;
+  source?: "nominatim" | "tomtom";
 };
+
+function PlaceLabel({ name }: { name: string }) {
+  const separator = name.indexOf(",");
+  const title = separator < 0 ? name : name.slice(0, separator);
+  const address = separator < 0 ? "" : name.slice(separator + 1).trim();
+  return (
+    <>
+      <strong style={{ display: "block", overflowWrap: "anywhere" }}>{title}</strong>
+      {address && <span style={{ display: "block", marginTop: 3, fontSize: 13, overflowWrap: "anywhere" }}>{address}</span>}
+    </>
+  );
+}
+
+type AreaProvider = { id: number; provider_name: string; vehicle_type: string; passenger_capacity: number };
+type PickupCoverage = { district: string; providers?: AreaProvider[]; error?: boolean };
 
 type GeocodeResponse = {
   ambiguous: boolean;
@@ -64,7 +80,7 @@ type DriverNavigationMapProps = {
 
 type RouteSummary = {
   toPickup: RouteResponse | null;
-  toDestination: RouteResponse;
+  toDestination: RouteResponse | null;
 };
 
 function toCoordinates(
@@ -99,7 +115,7 @@ async function geocodeLocation(
   signal?: AbortSignal
 ): Promise<GeocodeResponse> {
   const response = await fetch(
-    `${API_BASE_URL}/directions/geocode`,
+    `${API_BASE_URL}/directions/geocode?map_search=true`,
     {
       method: "POST",
       headers: {
@@ -112,13 +128,19 @@ async function geocodeLocation(
     }
   );
 
+  if (response.status === 404) return { ambiguous: false, candidates: [] };
+
   if (!response.ok) {
     throw new Error(
       `Unable to find location: ${placeName}`
     );
   }
 
-  return response.json();
+  const result: GeocodeResponse & { search_status?: string } = await response.json();
+  if (result.search_status === "unavailable") {
+    throw new Error("Place search is temporarily unavailable. Use Choose on map to set the pin.");
+  }
+  return result;
 }
 
 async function fetchRoute(
@@ -160,6 +182,23 @@ async function fetchRoute(
 }
 
 type MapSelectionTarget = "driver" | "pickup" | "destination";
+type SearchPreview = { target: MapSelectionTarget; candidate: GeocodeCandidate };
+
+function SearchPreviewMarker({ candidate }: { candidate: GeocodeCandidate }) {
+  const map = useMap();
+  const marker = useRef<L.Marker | null>(null);
+
+  useEffect(() => {
+    map.setView([candidate.latitude, candidate.longitude], 16);
+    marker.current?.openPopup();
+  }, [candidate, map]);
+
+  return (
+    <Marker ref={marker} position={[candidate.latitude, candidate.longitude]} icon={locationIcon} zIndexOffset={1000}>
+      <Popup>TomTom suggestion: {candidate.name}</Popup>
+    </Marker>
+  );
+}
 const FINDING_MAP_NAME = "Finding place name…";
 
 function MapClickSelector({
@@ -223,6 +262,7 @@ function NavigationMapCamera({
   destination,
   focus,
   focusRequest,
+  tripVisible,
 }: {
   positions: [number, number][];
   driver: Coordinates;
@@ -230,22 +270,24 @@ function NavigationMapCamera({
   destination: Coordinates | null;
   focus: MapFocus;
   focusRequest: number;
+  tripVisible: boolean;
 }) {
   const map = useMap();
-  const lastAutoFit = useRef<[number, number][] | null>(null);
+  const lastAutoFit = useRef<"driver" | "trip" | null>(null);
   const lastFocusRequest = useRef(0);
 
   useEffect(() => {
     // Automatically show the complete route once it has been calculated.
-    if (positions.length < 2 || lastAutoFit.current !== null) return;
-    lastAutoFit.current = positions;
+    if (positions.length < 2 || lastAutoFit.current === "trip" ||
+        (lastAutoFit.current === "driver" && !tripVisible)) return;
+    lastAutoFit.current = tripVisible ? "trip" : "driver";
     if (lastFocusRequest.current === 0) {
       map.fitBounds(L.latLngBounds(positions), {
         padding: [45, 45],
         maxZoom: 14,
       });
     }
-  }, [map, positions]);
+  }, [map, positions, tripVisible]);
 
   useEffect(() => {
     if (focusRequest === 0 || focusRequest === lastFocusRequest.current) return;
@@ -303,9 +345,9 @@ const [searchingManualLocation, setSearchingManualLocation] =
   const [locationError, setLocationError] =
     useState("");
 
+    
 
-
-
+  
   const [pickupCandidates, setPickupCandidates] =
     useState<GeocodeCandidate[]>([]);
 
@@ -326,6 +368,12 @@ const [searchingManualLocation, setSearchingManualLocation] =
   const [destinationSearchInput, setDestinationSearchInput] = useState(destination);
   const [searchingTarget, setSearchingTarget] = useState<"pickup" | "destination" | null>(null);
   const [mapSelectionTarget, setMapSelectionTarget] = useState<MapSelectionTarget | null>(null);
+  const [searchPreview, setSearchPreview] = useState<SearchPreview | null>(null);
+  const searchPreviewPanel = useRef<HTMLDivElement>(null);
+  const navigationMapPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (searchPreview) searchPreviewPanel.current?.scrollIntoView({ block: "nearest" });
+  }, [searchPreview]);
   const [directMapRoute, setDirectMapRoute] = useState(false);
   const [pickingMapRoute, setPickingMapRoute] = useState(false);
   const [mapRouteStart, setMapRouteStart] = useState<GeocodeCandidate | null>(null);
@@ -358,6 +406,26 @@ const [searchingManualLocation, setSearchingManualLocation] =
   const manualRefreshPending = useRef(false);
 
   const [mapFocus, setMapFocus] = useState<MapFocus>("all");
+  const [pickupCoverage, setPickupCoverage] = useState<PickupCoverage | null>(null);
+  const pickupDistrict = selectedPickup?.district;
+  const coverage = pickupCoverage?.district === pickupDistrict ? pickupCoverage : null;
+
+  useEffect(() => {
+    if (!pickupDistrict) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ district: pickupDistrict });
+    fetch(`${API_BASE_URL}/transport/search?${query}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not check transport coverage");
+        const providers: AreaProvider[] = await response.json();
+        if (!controller.signal.aborted) setPickupCoverage({ district: pickupDistrict, providers });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPickupCoverage({ district: pickupDistrict, error: true });
+      });
+    return () => controller.abort();
+  }, [pickupDistrict]);
+
   const [mapFocusRequest, setMapFocusRequest] = useState(0);
   const focusMap = (target: MapFocus) => {
     setMapFocus(target);
@@ -371,11 +439,13 @@ const [searchingManualLocation, setSearchingManualLocation] =
     const version = ++mapNameVersion.current[target];
     const params = new URLSearchParams({ lat: String(lat), lng: String(lng) });
     let name = "Selected on map";
+    let district: string | null = null;
     try {
       const response = await fetch(`${API_BASE_URL}/directions/reverse-geocode?${params}`);
       if (response.ok) {
-        const result: { name: string | null } = await response.json();
+        const result: { name: string | null; district?: string | null } = await response.json();
         name = result.name || name;
+        district = result.district ?? null;
       }
     } catch {
       // Coordinates are already selected, so routing can continue.
@@ -387,7 +457,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
     }
     const setSelected = target === "pickup" ? setSelectedPickup : setSelectedDestination;
     const setInput = target === "pickup" ? setPickupSearchInput : setDestinationSearchInput;
-    setSelected((point) => point && { ...point, name });
+    setSelected((point) => point && { ...point, name, district });
     setInput((input) => input === FINDING_MAP_NAME ? name : input);
   };
 
@@ -407,26 +477,27 @@ const [searchingManualLocation, setSearchingManualLocation] =
 
   const searchManualLocation = async () => {
     const searchText = manualLocationInput.trim();
-
+  
     if (searchText.length < 2) {
       setManualLocationError(
         "Enter a location name (at least 2 characters)."
       );
       return;
     }
-
+  
     setSearchingManualLocation(true);
+    setSearchPreview(null);
     setManualLocationError("");
     setManualLocationCandidates([]);
-
+  
     try {
       const result = await geocodeLocation(searchText);
-
+  
       if (result.candidates.length === 0) {
-        setManualLocationError("Location not found.");
+        setManualLocationError("No matching places found. Use Set driver location on map.");
         return;
       }
-
+  
       setManualLocationCandidates(result.candidates);
     } catch (error) {
       setManualLocationError(
@@ -454,6 +525,23 @@ const [searchingManualLocation, setSearchingManualLocation] =
     setRouteError("");
   };
 
+  const selectSearchResult = (target: "pickup" | "destination", candidate: GeocodeCandidate) => {
+    setMapSelectionTarget(null);
+    setPickingMapRoute(false);
+    setMapRouteStart(null);
+    applyCandidate(target, candidate);
+    const setInput = target === "pickup" ? setPickupSearchInput : setDestinationSearchInput;
+    setInput(candidate.name);
+    focusMap(target);
+  };
+
+  const previewSearchResult = (target: MapSelectionTarget, candidate: GeocodeCandidate) => {
+    setMapSelectionTarget(null);
+    setPickingMapRoute(false);
+    setMapRouteStart(null);
+    setSearchPreview({ target, candidate });
+  };
+
   const searchTripLocation = async (target: "pickup" | "destination") => {
     const query = (target === "pickup" ? pickupSearchInput : destinationSearchInput).trim();
     const setError = target === "pickup" ? setPickupError : setDestinationError;
@@ -463,6 +551,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
       return;
     }
     setSearchingTarget(target);
+    setSearchPreview(null);
     const searchVersion = ++locationSearchVersion.current;
     setError("");
     setCandidates([]);
@@ -473,11 +562,13 @@ const [searchingManualLocation, setSearchingManualLocation] =
         setError("No matching places found. Try selecting a point on the map.");
       } else {
         setCandidates(result.candidates);
-        if (result.candidates.length === 1) applyCandidate(target, result.candidates[0]);
+        if (result.candidates.length === 1 && result.candidates[0].source !== "tomtom") {
+          selectSearchResult(target, result.candidates[0]);
+        }
       }
-    } catch {
+    } catch (error) {
       if (searchVersion !== locationSearchVersion.current) return;
-      setError("Location search failed. Try a different spelling or choose a point on the map.");
+      setError(error instanceof Error ? error.message : "Location search failed. Choose a point on the map.");
     } finally {
       if (searchVersion === locationSearchVersion.current) setSearchingTarget(null);
     }
@@ -615,7 +706,9 @@ const [searchingManualLocation, setSearchingManualLocation] =
         setDriverLocation(null);
         setRouteAnchor(null);
         lastRouteAnchorRef.current = null;
-        setRouteData(null);
+        setRouteData((current) => current?.toPickup
+          ? (current.toDestination ? { ...current, toPickup: null } : null)
+          : current);
         setLocationError("GPS fix expired. Waiting for a fresh location; manual mode is available.");
       }
     }, 5000);
@@ -635,6 +728,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
     setDestinationSearchInput(destination);
     setPickupCandidates([]);
     setDestinationCandidates([]);
+    setSearchPreview(null);
     setSelectedPickup(null);
     setSelectedDestination(null);
     setRouteData(null);
@@ -668,7 +762,8 @@ const [searchingManualLocation, setSearchingManualLocation] =
         );
 
         if (
-          pickupResult.candidates.length === 1
+          pickupResult.candidates.length === 1 &&
+          pickupResult.candidates[0].source !== "tomtom"
         ) {
           setSelectedPickup(
             pickupResult.candidates[0]
@@ -696,7 +791,8 @@ const [searchingManualLocation, setSearchingManualLocation] =
         );
 
         if (
-          destinationResult.candidates.length === 1
+          destinationResult.candidates.length === 1 &&
+          destinationResult.candidates[0].source !== "tomtom"
         ) {
           setSelectedDestination(
             destinationResult.candidates[0]
@@ -743,7 +839,6 @@ const [searchingManualLocation, setSearchingManualLocation] =
     if (
       routeCleared ||
       pickingMapRoute ||
-      !routeOrigin ||
       !pickup ||
       !dropoff
     ) {
@@ -757,31 +852,30 @@ const [searchingManualLocation, setSearchingManualLocation] =
 
     const timer = window.setTimeout(async () => {
       setLoadingRoute(true);
-      // Always remove the previous route while recalculating.
-      setRouteData(null);
       setRouteError("");
 
       try {
-        const firstRoute = directMapRoute ? null : await fetchRoute(
-          routeOrigin,
-          pickup,
-          controller.signal
-        );
+        const showLeg = (leg: keyof RouteSummary, route: RouteResponse) => {
+          if (!cancelled) setRouteData((prev) => ({
+            toPickup: prev?.toPickup ?? null,
+            toDestination: prev?.toDestination ?? null,
+            [leg]: route,
+          }));
+        };
+        const [driverLeg, tripLeg] = await Promise.allSettled([
+          !directMapRoute && routeOrigin
+            ? fetchRoute(routeOrigin, pickup, controller.signal).then((route) => showLeg("toPickup", route))
+            : Promise.resolve(null),
+          fetchRoute(pickup, dropoff, controller.signal).then((route) => showLeg("toDestination", route)),
+        ]);
 
         if (cancelled) return;
-
-        const secondRoute = await fetchRoute(
-          pickup,
-          dropoff,
-          controller.signal
-        );
-
-        if (cancelled) return;
-
-        setRouteData({
-          toPickup: firstRoute,
-          toDestination: secondRoute,
-        });
+        if (tripLeg.status === "rejected") {
+          throw new Error(driverLeg.status === "fulfilled" && routeOrigin && !directMapRoute
+            ? "The driver-to-pickup route is shown. The pickup-to-destination route could not be calculated."
+            : "Could not calculate the pickup-to-destination route. Check the selected points and retry.");
+        }
+        if (driverLeg.status === "rejected") setRouteError("The trip route is shown. The driver-to-pickup route is currently unavailable.");
         if (manualRefreshPending.current) setRefreshStatus("Route updated successfully.");
       } catch (error) {
         if (cancelled) return;
@@ -828,6 +922,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
   const mapCenter = visibleDriver ?? pickup ?? dropoff ?? { lat: 7.8731, lng: 80.7718 };
 
   const selectTargetButton = (target: MapSelectionTarget) => {
+    setSearchPreview(null);
     setPickingMapRoute(false);
     setMapRouteStart(null);
     setMapSelectionTarget((current) => current === target ? null : target);
@@ -866,7 +961,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
 
   const secondPositions = useMemo(
     () =>
-      routeData?.toDestination.route_coordinates ?? [],
+      routeData?.toDestination?.route_coordinates ?? [],
     [routeData]
   );
 
@@ -881,14 +976,14 @@ const [searchingManualLocation, setSearchingManualLocation] =
   const totalDistance = routeData
     ? (
         (routeData.toPickup?.distance_km ?? 0) +
-        routeData.toDestination.distance_km
+        (routeData.toDestination?.distance_km ?? 0)
       ).toFixed(2)
     : null;
 
   const totalDuration = routeData
     ? (
         (routeData.toPickup?.duration_minutes ?? 0) +
-        routeData.toDestination.duration_minutes
+        (routeData.toDestination?.duration_minutes ?? 0)
       ).toFixed(1)
     : null;
 
@@ -896,7 +991,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
     <div style={{ width: "100%" }}>
       <h3>🚗 Driver Navigation</h3>
 
-
+      
 <div style={{ display: "flex", gap: 10, marginBottom: 12 }}>
   <button
     type="button"
@@ -946,10 +1041,11 @@ const [searchingManualLocation, setSearchingManualLocation] =
         onChange={(event) => {
           mapNameVersion.current.driver++;
           setManualLocationInput(event.target.value);
+          setSearchPreview(null);
           setManualLocationCandidates([]);
           setManualLocationError("");
         }}
-        placeholder="e.g. Kalutara, Sri Lanka"
+        placeholder="e.g. Kadugannawa Railway Station"
         style={{ flex: 1, padding: 8 }}
       />
 
@@ -976,12 +1072,17 @@ const [searchingManualLocation, setSearchingManualLocation] =
 
         <select
           id="manual-location-results"
-          defaultValue=""
+          value=""
           onChange={(event) => {
+            if (!event.target.value) return;
             const index = Number(event.target.value);
             const selected = manualLocationCandidates[index];
 
             if (!selected) return;
+            if (selected.source === "tomtom") {
+              previewSearchResult("driver", selected);
+              return;
+            }
 
             const nextLocation = toCoordinates(selected);
             setDriverLocation(nextLocation);
@@ -989,6 +1090,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
             lastRouteAnchorRef.current = { position: nextLocation, time: Date.now() };
             setRouteData(null);
             setRouteError("");
+            focusMap("driver");
           }}
           style={{
             display: "block",
@@ -1006,7 +1108,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
               key={`${candidate.name}-${index}`}
               value={index}
             >
-              {candidate.name}
+              {candidate.name}{candidate.source === "tomtom" ? " (TomTom preview)" : ""}
             </option>
           ))}
         </select>
@@ -1062,30 +1164,67 @@ const [searchingManualLocation, setSearchingManualLocation] =
           const selected = target === "pickup" ? selectedPickup : selectedDestination;
           const error = target === "pickup" ? pickupError : destinationError;
           return (
-            <div key={target} style={{ padding: 14, border: "1px solid #dbe4ea", borderRadius: 12, background: "#f8fafc" }}>
+            <div key={target} style={{ padding: 14, border: "1px solid #dbe4ea", borderRadius: 12, background: "#f8fafc", color: "#233b4a" }}>
               <label htmlFor={`${target}-search`} style={{ display: "block", fontWeight: 700, marginBottom: 7 }}>
                 {target === "pickup" ? "📍 Pickup location" : "🏁 Destination location"}
               </label>
               <form onSubmit={(event) => { event.preventDefault(); void searchTripLocation(target); }} style={{ display: "flex", gap: 7 }}>
-                <input id={`${target}-search`} value={input} onChange={(event) => setInput(event.target.value)} placeholder="Search town, city or address" style={{ ...locationFieldStyle, flex: 1, minWidth: 0 }} />
+                <input id={`${target}-search`} value={input} onChange={(event) => {
+                  setInput(event.target.value);
+                  setSearchPreview(null);
+                  if (searchingTarget === target) {
+                    locationSearchVersion.current++;
+                    setSearchingTarget(null);
+                  }
+                  if (target === "pickup") { setPickupCandidates([]); setPickupError(""); }
+                  else { setDestinationCandidates([]); setDestinationError(""); }
+                }} placeholder="Search a village, junction, hotel or landmark" style={{ ...locationFieldStyle, flex: 1, minWidth: 0 }} />
                 <button type="submit" disabled={searchingTarget !== null} style={actionStyle}>
                   {searchingTarget === target ? "Searching..." : "Search"}
                 </button>
               </form>
               {candidates.length > 0 && (
-                <select aria-label={`Choose ${target} search result`} value="" onChange={(event) => {
-                  const candidate = candidates[Number(event.target.value)];
-                  if (candidate) applyCandidate(target, candidate);
-                }} style={{ ...locationFieldStyle, marginTop: 8 }}>
-                  <option value="" disabled>Select an exact place (not a whole district)</option>
+                <ul aria-label={`${target} search results`} style={{ padding: 0, listStyle: "none", margin: "8px 0 0", display: "grid", gap: 6 }}>
                   {candidates.map((candidate, index) => (
-                    <option key={`${candidate.name}-${index}`} value={index}>{candidate.name}</option>
+                    <li key={`${candidate.name}-${index}`}>
+                      <button type="button" style={{ ...locationFieldStyle, textAlign: "left", cursor: "pointer" }} onClick={() => {
+                        if (candidate.source === "tomtom") previewSearchResult(target, candidate);
+                        else selectSearchResult(target, candidate);
+                      }}>
+                        <PlaceLabel name={candidate.name} />
+                        {candidate.source === "tomtom" && <small>Preview on map before confirming</small>}
+                      </button>
+                    </li>
                   ))}
-                </select>
+                </ul>
               )}
-              {selected && <p style={{ fontSize: 12, color: "#0f766e", margin: "8px 0 0", overflowWrap: "anywhere" }}>Selected: {selected.name}</p>}
+              {selected && (
+                <div style={{ marginTop: 8, padding: "9px 11px", textAlign: "left", border: "1px solid #99d5cb", borderRadius: 8, background: "#ecfdf5", color: "#134e4a" }}>
+                  <small>Selected {target}</small>
+                  <PlaceLabel name={selected.name} />
+                  <button type="button" onClick={() => {
+                    focusMap(target);
+                    navigationMapPanel.current?.scrollIntoView({ block: "nearest" });
+                  }} style={{ ...locationFieldStyle, width: "auto", marginTop: 6, cursor: "pointer" }}>Zoom to pin</button>
+                </div>
+              )}
+              {target === "pickup" && selected && !pickupDistrict && selected.name !== FINDING_MAP_NAME
+                && <p style={{ fontSize: 13 }}>Pickup district unavailable. Provider coverage could not be checked.</p>}
+              {target === "pickup" && pickupDistrict && (
+                <div aria-label="Pickup service coverage" style={{ marginTop: 8, fontSize: 13 }}>
+                  <strong>Providers serving {pickupDistrict} District</strong>
+                  {!coverage && <p role="status">Checking provider coverage…</p>}
+                  {coverage?.error && <p role="status">Provider coverage could not be checked.</p>}
+                  {coverage?.providers?.length === 0 && <p>No available providers serve this pickup district.</p>}
+                  {!!coverage?.providers?.length && (
+                    <ul>{coverage.providers.map((provider) => <li key={provider.id}>
+                      {provider.provider_name} · {provider.vehicle_type} · up to {provider.passenger_capacity} passengers
+                    </li>)}</ul>
+                  )}
+                </div>
+              )}
               {error && <p role="alert" style={{ color: "#b91c1c", fontSize: 12 }}>{error}</p>}
-              <button type="button" onClick={() => selectTargetButton(target)} style={{ marginTop: 9, padding: "7px 10px", borderRadius: 7, border: "1px solid #94a3b8", background: mapSelectionTarget === target ? "#ccfbf1" : "white", cursor: "pointer" }}>
+              <button type="button" onClick={() => selectTargetButton(target)} style={{ marginTop: 9, padding: "7px 10px", borderRadius: 7, border: "1px solid #94a3b8", background: mapSelectionTarget === target ? "#ccfbf1" : "white", color: "#233b4a", cursor: "pointer" }}>
                 {mapSelectionTarget === target ? "Cancel map selection" : "📌 Choose on map"}
               </button>
             </div>
@@ -1094,7 +1233,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
       </section>
 
       <div style={{ marginBottom: 12, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 9 }}>
-        <button type="button" onClick={() => selectTargetButton("driver")} style={{ padding: "8px 12px", border: "1px solid #94a3b8", borderRadius: 8, background: mapSelectionTarget === "driver" ? "#ccfbf1" : "white", cursor: "pointer" }}>
+        <button type="button" onClick={() => selectTargetButton("driver")} style={{ padding: "8px 12px", border: "1px solid #94a3b8", borderRadius: 8, background: mapSelectionTarget === "driver" ? "#ccfbf1" : "white", color: "#233b4a", cursor: "pointer" }}>
           {mapSelectionTarget === "driver" ? "Cancel driver map selection" : "🚗 Set driver location on map"}
         </button>
         {mapSelectionTarget && !pickingMapRoute && <strong style={{ color: "#0f766e", fontSize: 13 }}>Tap the {mapSelectionTarget} point on the map below.</strong>}
@@ -1117,10 +1256,10 @@ const [searchingManualLocation, setSearchingManualLocation] =
             {routeData.toPickup.distance_km} km
           </p>}
 
-          <p>
+          {routeData.toDestination && <p>
             Pickup to destination:{" "}
             {routeData.toDestination.distance_km} km
-          </p>
+          </p>}
 
           <p>
             Total distance: {totalDistance} km
@@ -1157,8 +1296,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
             ))}
           </div>
           <div style={navigationButtonGridStyle}>
-            {(directMapRoute || visibleDriver) &&
-        !pickingMapRoute &&
+            {!pickingMapRoute &&
         selectedPickup &&
         selectedDestination && (
           <button
@@ -1166,8 +1304,6 @@ const [searchingManualLocation, setSearchingManualLocation] =
             onClick={() => {
               manualRefreshPending.current = true;
               setRouteCleared(false);
-              // Clear old polylines and summary immediately on click.
-              setRouteData(null);
               setLoadingRoute(true);
               setRefreshStatus("");
               setRouteError("");
@@ -1185,7 +1321,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
             Refresh Route
           </button>
         )}
-      {(routeData || loadingRoute || routeCleared) && (
+      {(routeData || loadingRoute || routeCleared || searchPreview) && (
         <button
           type="button"
           onClick={() => {
@@ -1209,6 +1345,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
               type="button"
               style={{ ...routeButtonStyle, background: "#0f766e", color: "#ffffff" }}
               onClick={() => {
+                setSearchPreview(null);
                 setPickingMapRoute(!pickingMapRoute);
                 setMapSelectionTarget(pickingMapRoute ? null : "pickup");
                 setMapRouteStart(null);
@@ -1245,7 +1382,27 @@ const [searchingManualLocation, setSearchingManualLocation] =
             <span><strong style={{ color: "#16a34a" }}>━━</strong> {directMapRoute ? "Start → Destination" : "Pickup → Destination"}</span>
             <span style={{ color: "#475569" }}>Use + / − or the mouse wheel to zoom into roads.</span>
           </div>
+          {searchPreview && (
+            <div ref={searchPreviewPanel} style={{ marginBottom: 12 }}>
+              <p>TomTom suggestion for {searchPreview.target}: <strong>{searchPreview.candidate.name}</strong></p>
+              <p>Check the pin on the map before confirming this location.</p>
+              <button type="button" style={actionStyle} onClick={() => {
+                const { target, candidate } = searchPreview;
+                setSearchPreview(null);
+                if (target === "driver") {
+                  setManualDriverPoint(toCoordinates(candidate), candidate.name);
+                  setRouteData(null);
+                  setRouteError("");
+                  focusMap("driver");
+                } else {
+                  selectSearchResult(target, candidate);
+                }
+              }}>Confirm location</button>{" "}
+              <button type="button" onClick={() => setSearchPreview(null)}>Cancel preview</button>
+            </div>
+          )}
           <div
+            ref={navigationMapPanel}
             style={{
               height: 540,
               width: "100%",
@@ -1261,11 +1418,8 @@ const [searchingManualLocation, setSearchingManualLocation] =
               zoomControl={true}
               style={{ height: "100%", width: "100%" }}
             >
-              <TileLayer
-                attribution="&copy; OpenStreetMap contributors"
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                maxZoom={19}
-              />
+              <ResilientTileLayer />
+              {searchPreview && <SearchPreviewMarker candidate={searchPreview.candidate} />}
 
               <MapClickSelector enabled={mapSelectionTarget !== null} onSelect={selectMapPoint} />
               {visibleDriver && (
@@ -1312,7 +1466,8 @@ const [searchingManualLocation, setSearchingManualLocation] =
               )}
               {secondPositions.length > 1 && (
                 <>
-                  <Polyline positions={secondPositions} pathOptions={{ color: "#16a34a", weight: 7, opacity: 1, dashArray: "10 10", lineCap: "round", lineJoin: "round" }} />
+                  <Polyline positions={secondPositions} pathOptions={{ color: "#ffffff", weight: 11, opacity: 0.95, lineCap: "round", lineJoin: "round" }} />
+                  <Polyline positions={secondPositions} pathOptions={{ color: "#16803c", weight: 7, opacity: 1, lineCap: "round", lineJoin: "round" }} />
                 </>
               )}
               <NavigationMapCamera
@@ -1322,6 +1477,7 @@ const [searchingManualLocation, setSearchingManualLocation] =
                 destination={dropoff}
                 focus={mapFocus}
                 focusRequest={mapFocusRequest}
+                tripVisible={secondPositions.length > 1}
               />
             </MapContainer>
           </div>

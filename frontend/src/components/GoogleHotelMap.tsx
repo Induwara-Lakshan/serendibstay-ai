@@ -1,3 +1,5 @@
+import HotelMap from "./HotelMap";
+import GoogleMapAvailability from "./GoogleMapAvailability";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   APIProvider,
@@ -198,6 +200,8 @@ export default function GoogleHotelMap({
   onHotelSelect,
   onRouteRequest,
 }: GoogleHotelMapProps) {
+  const [mapUnavailable, setMapUnavailable] = useState(false);
+  const useBackupMap = useCallback(() => setMapUnavailable(true), []);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
   const [mapAttempt, setMapAttempt] = useState(0);
   const [loadedView, setLoadedView] = useState("");
@@ -305,12 +309,12 @@ const getCurrentLocation = () => {
   const validHotels = hotels.filter(hasHotelCoordinates);
   const activeHotel = validHotels.find((hotel) => hotel.id === activeHotelId);
 
-  if (!apiKey) {
-    return <p>Google Maps API Key is missing.</p>;
-  }
-
   if (!activeHotel) {
     return <p>The selected hotel does not have an exact map location.</p>;
+  }
+
+  if (!apiKey || mapUnavailable) {
+    return <HotelMap hotels={validHotels} highlightedHotelId={activeHotel.id} />;
   }
 
   const center = {
@@ -343,7 +347,9 @@ const getCurrentLocation = () => {
     <APIProvider
   apiKey={apiKey}
   libraries={["places"]}
+  onError={useBackupMap}
 >
+      <GoogleMapAvailability tilesLoaded={loadedView === mapView} onUnavailable={useBackupMap} />
       <div
         style={{
           width: "100%",

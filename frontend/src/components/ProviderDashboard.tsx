@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import DriverNavigationMap from "./DriverNavigationMap";
 
@@ -43,6 +43,8 @@ function ProviderDashboard({
 
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
+  const requestActionInFlight = useRef(false);
+  const [workingRequest, setWorkingRequest] = useState<number | null>(null);
 
   useEffect(() => {
     const loadDashboard = async () => {
@@ -135,6 +137,7 @@ function ProviderDashboard({
     requestId: number,
     action: "accept" | "reject"
   ) => {
+    if (requestActionInFlight.current) return;
     const token = sessionStorage.getItem(
       "provider_access_token"
     );
@@ -144,6 +147,8 @@ function ProviderDashboard({
       return;
     }
 
+    requestActionInFlight.current = true;
+    setWorkingRequest(requestId);
     try {
       const response = await fetch(
         `http://127.0.0.1:8001/transport/providers/me/requests/${requestId}/${action}`,
@@ -170,10 +175,11 @@ function ProviderDashboard({
           return;
         }
 
-        setMessage(
-          data.detail ||
-            "Unable to update transport request."
-        );
+        if (response.status === 409 && data.detail?.status) {
+          setRequests((rows) => rows.map((row) => row.id === requestId ? { ...row, status: data.detail.status } : row));
+        }
+        setMessage(typeof data.detail === "string" ? data.detail
+          : data.detail?.message || "Unable to update transport request.");
 
         return;
       }
@@ -201,6 +207,9 @@ function ProviderDashboard({
       setMessage(
         "Unable to update transport request."
       );
+    } finally {
+      requestActionInFlight.current = false;
+      setWorkingRequest(null);
     }
   };
 
@@ -586,6 +595,7 @@ function ProviderDashboard({
                       <button
                         className="request-accept-button"
                         type="button"
+                        disabled={workingRequest !== null}
                         onClick={() =>
                           handleRequestAction(
                             request.id,
@@ -599,6 +609,7 @@ function ProviderDashboard({
                       <button
                         className="request-reject-button"
                         type="button"
+                        disabled={workingRequest !== null}
                         onClick={() =>
                           handleRequestAction(
                             request.id,

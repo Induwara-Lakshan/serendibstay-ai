@@ -1,21 +1,9 @@
-
-import os
-
-import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-router = APIRouter(
-    prefix="/transport/routes",
-    tags=["Transport Routes"],
-)
+from map_routing import driving_route
 
-# Configure a geocoding service that permits your usage.
-GEOCODING_URL = os.getenv("GEOCODING_URL", "").strip()
-ROUTING_URL = os.getenv(
-    "ROUTING_URL",
-    "https://router.project-osrm.org",
-).rstrip("/")
+router = APIRouter(prefix="/transport/routes", tags=["Transport Routes"])
 
 
 class RouteRequest(BaseModel):
@@ -27,40 +15,11 @@ class RouteRequest(BaseModel):
 
 @router.post("/calculate")
 async def calculate_transport_route(request: RouteRequest):
-    coordinates = (
-        f"{request.pickup_longitude},{request.pickup_latitude};"
-        f"{request.destination_longitude},{request.destination_latitude}"
+    geometry, distance, duration = await driving_route(
+        (request.pickup_longitude, request.pickup_latitude),
+        (request.destination_longitude, request.destination_latitude),
+        primary="osrm",
     )
-
-    url = f"{ROUTING_URL}/route/v1/driving/{coordinates}"
-
-    try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            response = await client.get(
-                url,
-                params={
-                    "overview": "full",
-                    "geometries": "geojson",
-                    "steps": "false",
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
-
-    except httpx.HTTPError:
-        raise HTTPException(
-            status_code=502,
-            detail="Routing service is currently unavailable",
-        )
-
-    if data.get("code") != "Ok" or not data.get("routes"):
-        raise HTTPException(
-            status_code=404,
-            detail="No driving route found",
-        )
-
-    route = data["routes"][0]
-
     return {
         "pickup": {
             "latitude": request.pickup_latitude,
@@ -70,7 +29,7 @@ async def calculate_transport_route(request: RouteRequest):
             "latitude": request.destination_latitude,
             "longitude": request.destination_longitude,
         },
-        "distance_km": round(route["distance"] / 1000, 2),
-        "duration_minutes": round(route["duration"] / 60, 1),
-        "geometry": route["geometry"],
+        "distance_km": round(distance / 1000, 2),
+        "duration_minutes": round(duration / 60, 1),
+        "geometry": geometry,
     }

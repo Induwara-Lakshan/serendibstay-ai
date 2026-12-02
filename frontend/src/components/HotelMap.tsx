@@ -1,5 +1,6 @@
+import ResilientTileLayer from "./ResilientTileLayer";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from "react-leaflet";
+import { MapContainer, Marker, Popup, Polyline, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -236,10 +237,7 @@ export default function HotelMap({ hotels, height = 320, highlightedHotelId }: H
         <>
           <div className="hotel-map-wrapper" style={{ height: `${height}px`, width: "100%", borderRadius: 14, overflow: "hidden", border: "1px solid #dce5df" }}>
             <MapContainer center={mapCenter} zoom={12} scrollWheelZoom={false} style={{ height: "100%", width: "100%" }}>
-              <TileLayer
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              />
+              <ResilientTileLayer />
               {validHotels.map((hotel) => (
                 <Marker
                   key={hotel.id}

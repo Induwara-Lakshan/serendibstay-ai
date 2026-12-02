@@ -538,7 +538,7 @@ if (validHotels.length > 0) {
   setHotelRouteLoading(false);
 }
 
-
+      
       const validCandidates = (data.location_candidates ?? []).filter(
 
         (candidate) =>
@@ -551,7 +551,7 @@ if (validHotels.length > 0) {
 
       );
 
-
+     
 
       // The route service may return coordinates without human-readable names.
 

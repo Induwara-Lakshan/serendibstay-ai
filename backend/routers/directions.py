@@ -4,17 +4,18 @@ import re
 import asyncio
 import time
 from collections import OrderedDict
+from urllib.parse import quote
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
+from map_routing import driving_route
+from sri_lanka_districts import PROVINCES
 
 load_dotenv("/app/.env")
 
 router = APIRouter(prefix="/directions", tags=["Directions"])
-
-ORS_URL = "https://api.openrouteservice.org/v2/directions/driving-car/geojson"
 
 GEOCODE_CACHE_TTL = 24 * 60 * 60
 GEOCODE_CACHE_MAX_SIZE = 500
@@ -23,6 +24,24 @@ GEOCODE_MIN_INTERVAL = 1.1
 geocode_cache = OrderedDict()
 geocode_lock = asyncio.Lock()
 last_geocode_request_time = 0.0
+
+DISTRICT_NAMES = {name.casefold(): name for name in PROVINCES}
+
+
+def location_district(item):
+    address = item.get("address") or {}
+    parts = [address.get(key) for key in ("state_district", "county", "district")]
+    parts.extend(item.get("display_name", "").split(","))
+    for part in parts:
+        if not isinstance(part, str):
+            continue
+        value = part.strip().casefold()
+        if value.endswith(" district") and value[:-9] in DISTRICT_NAMES:
+            return DISTRICT_NAMES[value[:-9]]
+    for part in (address.get("state_district"), address.get("county"), address.get("district")):
+        if isinstance(part, str) and part.strip().casefold() in DISTRICT_NAMES:
+            return DISTRICT_NAMES[part.strip().casefold()]
+    return None
 
 
 # Existing aliases and a few common spelling corrections.
@@ -102,72 +121,14 @@ async def get_driving_route(
     end_lat: float = Query(..., ge=-90, le=90),
     end_lng: float = Query(..., ge=-180, le=180),
 ):
-    api_key = os.getenv("ORS_API_KEY")
-
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Routing service is not configured",
-        )
-
-    payload = {
-        "coordinates": [
-            [start_lng, start_lat],
-            [end_lng, end_lat],
-        ]
+    geometry, distance, duration = await driving_route(
+        (start_lng, start_lat), (end_lng, end_lat), primary="ors",
+    )
+    return {
+        "distance_km": round(distance / 1000, 2),
+        "duration_minutes": round(duration / 60, 1),
+        "route_coordinates": [[lat, lng] for lng, lat in geometry["coordinates"]],
     }
-
-    try:
-        async with httpx.AsyncClient(timeout=25.0) as client:
-            response = await client.post(
-                ORS_URL,
-                headers={
-                    "Authorization": api_key,
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-
-        if response.status_code != 200:
-            print("ORS STATUS:", response.status_code)
-            print("ORS ERROR:", response.text[:1000])
-
-            raise HTTPException(
-                status_code=502,
-                detail="Unable to calculate driving route",
-            )
-
-        data = response.json()
-        features = data.get("features", [])
-
-        if not features:
-            raise HTTPException(
-                status_code=404,
-                detail="No driving route found",
-            )
-
-        feature = features[0]
-        summary = feature["properties"]["summary"]
-        coordinates = feature["geometry"]["coordinates"]
-
-        return {
-            "distance_km": round(
-                summary["distance"] / 1000, 2
-            ),
-            "duration_minutes": round(
-                summary["duration"] / 60, 1
-            ),
-            "route_coordinates": [
-                [latitude, longitude]
-                for longitude, latitude in coordinates
-            ],
-        }
-
-    except httpx.RequestError:
-        raise HTTPException(
-            status_code=502,
-            detail="Routing service is temporarily unavailable",
-        )
 
 
 async def request_nominatim(
@@ -233,7 +194,7 @@ async def reverse_geocode(
         except (httpx.RequestError, ValueError):
             raise HTTPException(status_code=502, detail="Geocoding service unavailable")
 
-        result = {"name": point.get("name") or point.get("display_name")}
+        result = {"name": point.get("name") or point.get("display_name"), "district": location_district(point)}
         geocode_cache[key] = (time.monotonic(), result)
         geocode_cache.move_to_end(key)
         if len(geocode_cache) > GEOCODE_CACHE_MAX_SIZE:
@@ -241,8 +202,65 @@ async def reverse_geocode(
         return result
 
 
+@router.get("/map-tiles/{zoom}/{x}/{y}")
+async def get_backup_map_tile(zoom: int, x: int, y: int):
+    if not 0 <= zoom <= 19 or not (0 <= x < 2**zoom and 0 <= y < 2**zoom):
+        raise HTTPException(status_code=404, detail="Map tile not found")
+    api_key = os.getenv("TOMTOM_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Backup map is not configured")
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            tile = await client.get(
+                f"https://api.tomtom.com/maps/orbis/display/raster/tile/{zoom}/{x}/{y}",
+                params={"style": "street-light"},
+                headers={"TomTom-Api-Key": api_key, "TomTom-Api-Version": "2"},
+            )
+            tile.raise_for_status()
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Backup map tile unavailable")
+
+    content_type = tile.headers.get("content-type", "")
+    if not content_type.startswith("image/"):
+        raise HTTPException(status_code=502, detail="Backup map returned an invalid tile")
+    headers = {}
+    if "cache-control" in tile.headers:
+        headers["Cache-Control"] = tile.headers["cache-control"]
+    return Response(tile.content, media_type=content_type, headers=headers)
+
+
+async def search_tomtom(place_name: str):
+    api_key = os.getenv("TOMTOM_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    async with httpx.AsyncClient(timeout=6.0) as client:
+        response = await client.get(
+            f"https://api.tomtom.com/search/2/search/{quote(place_name, safe='')}.json",
+            params={"key": api_key, "countrySet": "LK", "limit": 8},
+        )
+        response.raise_for_status()
+        items = response.json()["results"]
+
+    return [
+        {
+            "display_name": ", ".join(filter(None, (
+                (item.get("poi") or {}).get("name"),
+                item["address"]["freeformAddress"],
+            ))),
+            "lat": item["position"]["lat"],
+            "lon": item["position"]["lon"],
+            "address": {
+                "county": item["address"].get("countrySecondarySubdivision"),
+            },
+        }
+        for item in items
+    ]
+
+
 @router.post("/geocode")
-async def geocode_location(request: GeocodeRequest):
+async def geocode_location(request: GeocodeRequest, map_search: bool = False):
     place_name = normalize_location_name(
         request.place_name
     )
@@ -277,43 +295,46 @@ async def geocode_location(request: GeocodeRequest):
             "GEOCODING_USER_AGENT", ""
         ).strip()
 
-        if not user_agent:
-            raise HTTPException(
-                status_code=503,
-                detail="Geocoding User-Agent is not configured",
-            )
-
-        queries = build_search_queries(place_name)
         results = []
-
-        try:
-            async with httpx.AsyncClient(
-                timeout=20.0
-            ) as client:
-                for query in queries:
-                    results = await request_nominatim(
-                        client,
-                        geocoding_url,
-                        user_agent,
+        source = "nominatim"
+        primary_unavailable = not user_agent
+        if user_agent:
+            try:
+                async with httpx.AsyncClient(timeout=6.0) as client:
+                    for query in build_search_queries(place_name):
+                        results = await request_nominatim(
+                            client, geocoding_url, user_agent,
                             {
-                                "q": query,
-                                "format": "jsonv2",
-                                "limit": 8,
-                                "countrycodes": "lk",
-                                "addressdetails": 1,
+                                "q": query, "format": "jsonv2", "limit": 8,
+                                "countrycodes": "lk", "addressdetails": 1,
+                                "accept-language": "en",
                             },
-                    )
+                        )
+                        if not isinstance(results, list):
+                            raise ValueError("Invalid geocoding response")
+                        if results:
+                            break
+            except (httpx.HTTPError, ValueError):
+                primary_unavailable = True
 
-                    if results:
-                        break
+        if primary_unavailable:
+            try:
+                backup_results = await search_tomtom(place_name)
+                if backup_results is not None:
+                    results = backup_results
+                    source = "tomtom"
+                    primary_unavailable = False
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                pass
 
-        except httpx.HTTPError:
-            raise HTTPException(
-                status_code=502,
-                detail="Geocoding service unavailable",
-            )
+        if not results and primary_unavailable:
+            if map_search:
+                return {"ambiguous": False, "candidates": [], "search_status": "unavailable"}
+            raise HTTPException(status_code=502, detail="Geocoding service unavailable")
 
         if not results:
+            if map_search:
+                return {"ambiguous": False, "candidates": [], "search_status": "not_found"}
             raise HTTPException(
                 status_code=404,
                 detail="Location not found",
@@ -322,16 +343,37 @@ async def geocode_location(request: GeocodeRequest):
         candidates = []
 
         for item in results:
+            try:
+                name = item["display_name"]
+                latitude = float(item["lat"])
+                longitude = float(item["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+                continue
             candidates.append({
-                "name": item["display_name"],
-                "latitude": float(item["lat"]),
-                "longitude": float(item["lon"]),
+                "name": name,
+                "latitude": latitude,
+                "longitude": longitude,
+                "district": location_district(item),
+                "source": source,
             })
+
+        if not candidates:
+            if map_search:
+                return {"ambiguous": False, "candidates": [], "search_status": "unavailable"}
+            raise HTTPException(status_code=502, detail="Invalid geocoding results")
 
         result = {
             "ambiguous": len(candidates) > 1,
             "candidates": candidates,
         }
+
+        # Retry the primary provider on the next search after an outage.
+        if source == "tomtom":
+            return result
 
         geocode_cache[cache_key] = (
             time.monotonic(),

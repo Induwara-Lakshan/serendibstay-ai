@@ -15,6 +15,10 @@ export default function HotelSearchResults({
   const [activeHotelId, setActiveHotelId] = useState<number | null>(null);
   const [bookingHotel, setBookingHotel] = useState<HotelLocation | null>(null);
   const activeHotel = hotels.find((hotel) => hotel.id === activeHotelId);
+  function selectHotel(hotelId: number) {
+    setActiveHotelId(hotelId);
+    setBookingHotel(hotels.find((hotel) => hotel.id === hotelId) ?? null);
+  }
   const rows = [...hotels].sort((first, second) =>
     Number(second.id === highlightedHotelId) - Number(first.id === highlightedHotelId)
   );
@@ -28,7 +32,7 @@ export default function HotelSearchResults({
               <th scope="col">Hotel</th>
               <th scope="col">District</th>
               <th scope="col">Type</th>
-              <th scope="col">Availability</th>
+              <th scope="col">Rooms</th>
               <th scope="col">Price per night</th>
               <th scope="col">Rating</th>
             </tr>
@@ -38,14 +42,14 @@ export default function HotelSearchResults({
               <tr key={hotel.id} className={hotel.id === activeHotelId ? "hotel-search-selected" : undefined}>
                 <th scope="row">
                   <button type="button" aria-pressed={hotel.id === activeHotelId}
-                    onClick={() => setActiveHotelId(hotel.id)}>
+                    onClick={() => selectHotel(hotel.id)}>
                     {hotel.name}
                   </button>
                   {!hasHotelCoordinates(hotel) && <small>Exact location unavailable</small>}
                 </th>
                 <td>{hotel.district || "—"}</td>
                 <td>{hotel.accommodation_type || "—"}</td>
-                <td>{hotel.available == null ? "—" : hotel.available ? "Available" : "Unavailable"}</td>
+                <td><button type="button" onClick={() => selectHotel(hotel.id)}>View rooms</button></td>
                 <td>{hotel.price_per_night == null ? "—" : "LKR " + hotel.price_per_night.toLocaleString()}</td>
                 <td>{hotel.rating ?? "—"}</td>
               </tr>
@@ -53,16 +57,16 @@ export default function HotelSearchResults({
           </tbody>
         </table>
       </div>
-      {activeHotel?.available === true && !bookingHotel && (
+      {activeHotel && !bookingHotel && (
         <div className="hotel-booking-action">
           <strong>{activeHotel.name}</strong>
-          <button type="button" onClick={() => setBookingHotel(activeHotel)}>Book this hotel</button>
+          <button type="button" onClick={() => selectHotel(activeHotel.id)}>View rooms</button>
         </div>
       )}
-      {bookingHotel && <HotelBookingForm hotel={bookingHotel} onClose={() => setBookingHotel(null)} />}
+      {bookingHotel && <HotelBookingForm key={bookingHotel.id} hotel={bookingHotel} onClose={() => setBookingHotel(null)} />}
       {activeHotelId !== null && (
         <GoogleHotelMap hotels={hotels} activeHotelId={activeHotelId}
-          onHotelSelect={setActiveHotelId} onRouteRequest={onRouteRequest} />
+          onHotelSelect={selectHotel} onRouteRequest={onRouteRequest} />
       )}
     </section>
   );

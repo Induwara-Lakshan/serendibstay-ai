@@ -5076,6 +5076,37 @@ body {
   border-radius: 0.5rem;
 }
 
+.hotel-booking-form .customer-room-option {
+  text-align: left;
+}
+
+.hotel-booking-form .customer-room-option h3 {
+  color: #123c36;
+  margin: 0.35rem 0 0.7rem;
+}
+
+.hotel-booking-form .customer-room-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  gap: 0.65rem;
+  margin: 0 0 0.75rem;
+}
+
+.hotel-booking-form .customer-room-facts dt {
+  color: #4a655e;
+  font-size: 0.82rem;
+}
+
+.hotel-booking-form .customer-room-facts dd {
+  margin: 0.2rem 0 0;
+  font-weight: 650;
+}
+
+.customer-room-availability {
+  border-top: 1px solid #c6e2dc;
+  padding-top: 0.55rem;
+}
+
 .room-option [aria-pressed="true"],
 .hotel-portal-tabs [aria-pressed="true"] {
   outline: 2px solid #16745f;
