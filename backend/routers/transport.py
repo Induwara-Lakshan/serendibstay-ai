@@ -2,15 +2,17 @@ import os
 import secrets
 
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 from dotenv import load_dotenv
-from jose import jwt
+from jose import JWTError, jwt
 from passlib.context import CryptContext
 
 from fastapi import (
     APIRouter,
     BackgroundTasks,
     Depends,
+    Header,
     HTTPException,
 )
 
@@ -21,6 +23,9 @@ from fastapi.security import (
 )
 
 from sqlalchemy.orm import Session
+from pydantic import BaseModel
+from booking_dates import COLOMBO
+from request_idempotency import replay_request
 
 from database import get_db
 
@@ -705,13 +710,63 @@ def get_transport_provider(
 # CREATE TRANSPORT REQUEST
 # =========================================================
 
-@router.post("/requests")
+TRACKING_AUDIENCE = "serendibstay-transport-tracking"
+
+
+def customer_transport_summary(ride: TransportRequest, provider: TransportProvider):
+    return {
+        "request_id": ride.id,
+        "provider_id": ride.provider_id,
+        "provider_name": provider.provider_name,
+        "pickup_location": ride.pickup_location,
+        "destination": ride.destination,
+        "pickup_date": ride.pickup_date,
+        "pickup_time": ride.pickup_time,
+        "passengers": ride.passengers,
+        "status": ride.status,
+    }
+
+
+def transport_receipt(ride: TransportRequest, provider: TransportProvider):
+    token = jwt.encode({
+        "sub": str(ride.id), "aud": TRACKING_AUDIENCE,
+        "exp": datetime.now(timezone.utc) + timedelta(days=90),
+    }, JWT_SECRET_KEY, algorithm="HS256")
+    return customer_transport_summary(ride, provider) | {
+        "message": "Transport request created successfully", "tracking_token": token,
+    }
+
+
+class TransportTracking(BaseModel):
+    token: str
+
+
+@router.post("/requests/status")
+def customer_request_status(data: TransportTracking, db: Session = Depends(get_db)):
+    try:
+        claims = jwt.decode(data.token, JWT_SECRET_KEY, algorithms=["HS256"],
+                            audience=TRACKING_AUDIENCE, options={"require_exp": True, "require_aud": True})
+        ride = db.get(TransportRequest, int(claims["sub"]))
+    except (JWTError, ValueError, KeyError, TypeError):
+        ride = None
+    provider = db.get(TransportProvider, ride.provider_id) if ride else None
+    if not ride or not provider:
+        raise HTTPException(404, "Transport request link is invalid or expired")
+    return customer_transport_summary(ride, provider)
+
+
 @router.post("/requests")
 def create_transport_request(
     request: TransportRequestCreate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    idempotency_key: UUID | None = Header(default=None),
 ):
+    existing = replay_request(db, TransportRequest, idempotency_key)
+    if existing:
+        return transport_receipt(existing, db.get(TransportProvider, existing.provider_id))
+    if request.passengers < 1 or datetime.combine(request.pickup_date, request.pickup_time, COLOMBO) <= datetime.now(COLOMBO):
+        raise HTTPException(422, "Choose a future pickup time and at least one passenger")
     provider = (
         db.query(TransportProvider)
         .filter(TransportProvider.id == request.provider_id)
@@ -745,6 +800,7 @@ def create_transport_request(
     response_token = secrets.token_urlsafe(32)
 
     new_request = TransportRequest(
+        request_key=str(idempotency_key) if idempotency_key else None,
         provider_id=request.provider_id,
         customer_name=request.customer_name,
         customer_email=request.customer_email,
@@ -776,18 +832,7 @@ def create_transport_request(
     response_token=new_request.response_token,
 )
 
-    return {
-        "message": "Transport request created successfully",
-        "request_id": new_request.id,
-        "provider_id": new_request.provider_id,
-        "provider_name": provider.provider_name,
-        "pickup_location": new_request.pickup_location,
-        "destination": new_request.destination,
-        "pickup_date": new_request.pickup_date,
-        "pickup_time": new_request.pickup_time,
-        "passengers": new_request.passengers,
-        "status": new_request.status,
-    }
+    return transport_receipt(new_request, provider)
 
 
 # =========================================================

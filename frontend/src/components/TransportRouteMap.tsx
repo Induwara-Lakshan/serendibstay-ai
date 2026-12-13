@@ -22,6 +22,7 @@ export interface TransportRouteData {
 }
 
 interface Props {
+  readOnly?: boolean;
   route: TransportRouteData;
   onRouteChange: (route: TransportRouteData | null) => void;
 }
@@ -64,7 +65,7 @@ function FitLeafletRoute({ positions }: { positions: LatLng[] }) {
 
 const API_BASE_URL = "http://127.0.0.1:8001";
 
-export default function TransportRouteMap({ route, onRouteChange }: Props) {
+export default function TransportRouteMap({ route, onRouteChange, readOnly = false }: Props) {
   const [mapUnavailable, setMapUnavailable] = useState(false);
   const [tilesLoaded, setTilesLoaded] = useState(false);
   const useBackupMap = useCallback(() => setMapUnavailable(true), []);
@@ -189,7 +190,7 @@ export default function TransportRouteMap({ route, onRouteChange }: Props) {
     <div style={{ width: "100%", minWidth: 0, boxSizing: "border-box" }}>
       <div style={{ marginBottom: 12 }}>
         <strong>{pickupName} → {destinationName}</strong>
-        <p>Drag either pin to update the route.</p>
+        {!readOnly && <p>Drag either pin to update the route.</p>}
         {status && <p role="status">{status}</p>}
       </div>
 
@@ -210,7 +211,7 @@ export default function TransportRouteMap({ route, onRouteChange }: Props) {
       <LeafletMarker
         key={target}
         position={target === "pickup" ? pickupPosition : destinationPosition}
-        draggable
+        draggable={!readOnly}
         eventHandlers={{ dragend: (event) => void movePin(target, event.target.getLatLng()) }}
       >
         <Tooltip permanent>{target === "pickup" ? pickupName : destinationName}</Tooltip>
@@ -229,8 +230,8 @@ export default function TransportRouteMap({ route, onRouteChange }: Props) {
     gestureHandling="cooperative"
     style={{ width: "100%", height: "100%" }}
   >
-    <Marker position={pickupPosition} title={`Pickup: ${pickupName}`} label="A" draggable onDragEnd={(event) => void movePin("pickup", event.latLng?.toJSON() ?? null)} />
-    <Marker position={destinationPosition} title={`Destination: ${destinationName}`} label="B" draggable onDragEnd={(event) => void movePin("destination", event.latLng?.toJSON() ?? null)} />
+    <Marker position={pickupPosition} title={`Pickup: ${pickupName}`} label="A" draggable={!readOnly} onDragEnd={(event) => void movePin("pickup", event.latLng?.toJSON() ?? null)} />
+    <Marker position={destinationPosition} title={`Destination: ${destinationName}`} label="B" draggable={!readOnly} onDragEnd={(event) => void movePin("destination", event.latLng?.toJSON() ?? null)} />
     <RouteOverlay positions={positions} />
   </Map>
 </APIProvider>

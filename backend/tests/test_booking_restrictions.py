@@ -138,9 +138,13 @@ class BookingRestrictionTests(unittest.TestCase):
         booking.update(room_type_id=room_id, adults=3, children=1, expected_total_lkr="16000.00")
         self.assertEqual(self.client.post("/bookings/", json=booking | {"adults": 5}).status_code, 422)
         self.assertEqual(self.client.post("/bookings/", json=booking | {"expected_total_lkr": "1.00"}).status_code, 409)
-        first = self.client.post("/bookings/", json=booking)
+        headers = {"Idempotency-Key": "9c117b12-0d77-4d8e-8ca6-67cfe785c2aa"}
+        first = self.client.post("/bookings/", json=booking, headers=headers)
         self.assertEqual(first.status_code, 200, first.text)
         first_id = first.json()["id"]
+        retry = self.client.post("/bookings/", json=booking, headers=headers)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["id"], first_id)
         second_id = self.client.post("/bookings/", json=booking).json()["id"]
         self.assertEqual(self.client.get(path, params=dates).json()["rooms"][0]["rooms_left"], 1)
         approval = {"total_lkr": "16000.00"}

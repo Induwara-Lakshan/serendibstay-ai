@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { FormEvent } from "react";
 
@@ -7,6 +7,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import "./App.css";
+import "./TravelChat.css";
 
 import hotelBackground from "./assets/hotel-assistant-bg.png";
 
@@ -29,6 +30,10 @@ import PayHereCheckout, { BookingPaymentCard, PayHereReturn } from "./components
 
 
 import HotelSearchResults from "./components/HotelSearchResults";
+import type { RoomShortlist } from "./components/HotelSearchResults";
+import type { HotelStay } from "./components/HotelBookingForm";
+import { ChatTransportRequest, ChatTransportStatus } from "./components/ChatTransportRequest";
+import type { TransportDraft, TransportReceipt } from "./components/ChatTransportRequest";
 import type { HotelRouteRequest } from "./components/GoogleHotelMap";
 
 import TransportRouteMap from "./components/TransportRouteMap";
@@ -66,6 +71,11 @@ type Message = {
   transport_route?: TransportRouteData | null;
   transport_providers?: TransportProviderResult[];
   booking_payment_token?: string;
+  hotel_stay?: HotelStay;
+  room_shortlist?: RoomShortlist;
+  hotel_pickup_prompt?: string;
+  transport_draft?: TransportDraft;
+  transport_receipt?: TransportReceipt;
   show_hotel_reply?: boolean;
 
   location_candidates?: LocationCandidate[];
@@ -93,6 +103,39 @@ type Message = {
 }[];
 
 };
+
+const TRANSPORT_START = "Help me find transport between two places in Sri Lanka.";
+
+function isTransportStart(text: string) {
+  const normalized = text.trim().toLowerCase().replace(/[.?!]+$/, "");
+  return [
+    TRANSPORT_START.toLowerCase().slice(0, -1),
+    "help me find an airport transfer or private vehicle in sri lanka",
+    "help me find a ride in sri lanka",
+    "help me find a transport provider in sri lanka",
+    "find transport",
+  ].includes(normalized);
+}
+
+function transportContinuation(messages: Message[]): { index: number; kind: "pickup" | "providers" | "draft" | "location" } | null {
+  let pickup: number | undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const entry = messages[index];
+    if (entry.transport_receipt || entry.booking_payment_token || entry.hotels?.length) break;
+    if (entry.transport_draft && index === messages.length - 1) return { index, kind: "draft" };
+    if (entry.location_candidates?.length && index === messages.length - 1) return { index, kind: "location" };
+    if (entry.transport_providers?.some((provider) => provider.requestable)) return { index, kind: "providers" };
+    if (entry.role === "assistant" && (
+      entry.text.startsWith("Enter your **pickup location**, **drop-off location**")
+      || entry.text.startsWith("Where would you like to be picked up and dropped off")
+    )) {
+      pickup ??= index;
+      continue;
+    }
+    if (entry.role !== "user" || !isTransportStart(entry.text)) break;
+  }
+  return pickup == null ? null : { index: pickup, kind: "pickup" };
+}
 
 type TransportProviderResult = {
   id: number;
@@ -177,7 +220,7 @@ type RouteSummaryFields = {
 
 };
 
-function RouteResultCard({ route }: { route: TransportRouteData }) {
+function RouteResultCard({ route, readOnly = false }: { route: TransportRouteData; readOnly?: boolean }) {
 
   const [currentRoute, setCurrentRoute] = useState<TransportRouteData | null>(route);
   const info: RouteSummaryFields = currentRoute ?? {};
@@ -236,7 +279,7 @@ function RouteResultCard({ route }: { route: TransportRouteData }) {
 
       </div>
 
-      <div className="route-result-map"><TransportRouteMap route={route} onRouteChange={setCurrentRoute} /></div>
+      <div className="route-result-map"><TransportRouteMap route={route} onRouteChange={setCurrentRoute} readOnly={readOnly} /></div>
 
     </section>
 
@@ -368,8 +411,23 @@ if (requestId !== hotelRouteRequestId.current) {
   ]);
 
   const [loading, setLoading] = useState(false);
+  const messageList = useRef<HTMLElement>(null);
+  const isNewConversation = messages.length === 1 && !savedChatId && !loading;
+  const latestMessage = messages.at(-1);
+  const latestUserMessage = [...messages].reverse().find((entry) => entry.role === "user");
+  const showDestinationOptions = !loading && latestMessage?.role === "assistant"
+    && /\b(?:city|town|district|area|destination)\b/i.test(latestMessage.text)
+    && /\b(?:which|where|tell me|what)\b/i.test(latestMessage.text)
+    && /\bhotels?\b/i.test(latestUserMessage?.text ?? "")
+    && !latestMessage.hotels?.length && !latestMessage.location_candidates?.length;
+
+  useEffect(() => {
+    const list = messageList.current;
+    if (list) list.scrollTop = isNewConversation ? 0 : list.scrollHeight;
+  }, [messages, loading, isNewConversation]);
 
   const sendingRef = useRef(false);
+  const chatVersion = useRef(0);
 
   const routeSelectionRef = useRef<RouteSelection>({});
 
@@ -383,6 +441,7 @@ if (requestId !== hotelRouteRequestId.current) {
 
   const clearChat = () => {
     if (sendingRef.current) return;
+    chatVersion.current++;
     setSavedChatId(null);
     setHistoryError("");
     setMessage("");
@@ -420,7 +479,37 @@ setRouteOwnerIndex(null);
 
   // =========================================================
 
+  const addBookingReceipt = async (entry: Message, version: number) => {
+    if (chatVersion.current === version) setMessages((previous) => [...previous, entry]);
+    if (!customerSession || !savedChatId) return;
+    try {
+      await historyRequest(`/chats/${savedChatId}/messages`, customerSession.access_token, {
+        method: "POST", body: JSON.stringify(entry),
+      });
+    } catch {
+      if (chatVersion.current === version) setHistoryError("Your request was submitted, but its receipt could not be saved in chat history.");
+    }
+  };
+  const renderedChatVersion = chatVersion.current;
+
+  function resumeTransport() {
+    const continuation = transportContinuation(messages);
+    if (!continuation) return false;
+    setShortcutsOpen(false);
+    if (isTransportStart(message)) setMessage("");
+    if (continuation.kind === "pickup") {
+      composerInput.current?.focus();
+    } else {
+      const existing = document.getElementById(`travel-message-${continuation.index}`);
+      const action = existing?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)");
+      action?.focus({ preventScroll: true });
+      existing?.scrollIntoView({ block: "nearest" });
+    }
+    return true;
+  }
+
   const handleQuickAction = (text: string) => {
+    if (isTransportStart(text) && resumeTransport()) return;
 
     setMessage(text);
     setShortcutsOpen(false);
@@ -441,6 +530,7 @@ setRouteOwnerIndex(null);
     const userMessage = text.trim();
 
 if (!userMessage || sendingRef.current || historyOpen) return;
+if (!selection && isTransportStart(userMessage) && resumeTransport()) return;
 
 sendingRef.current = true;
 
@@ -506,7 +596,10 @@ setHotelRouteLoading(false);
 
       });
 
-      if (!response.ok) throw new Error(`Chat request failed (${response.status})`);
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null);
+        throw new Error(typeof problem?.detail === "string" ? problem.detail : "The travel assistant is temporarily unavailable.");
+      }
 
       const data: {
 
@@ -517,6 +610,9 @@ setHotelRouteLoading(false);
         transport_route?: TransportRouteData | null;
         transport_providers?: TransportProviderResult[];
         booking_payment_token?: string;
+        hotel_stay?: HotelStay;
+        room_shortlist?: RoomShortlist;
+        transport_draft?: TransportDraft;
         show_hotel_reply?: boolean;
 
         location_candidates?: LocationCandidate[];
@@ -609,6 +705,9 @@ if (validHotels.length > 0) {
           transport_route: routeWithNames,
           transport_providers: data.transport_providers,
           booking_payment_token: data.booking_payment_token,
+          hotel_stay: data.hotel_stay ?? undefined,
+          room_shortlist: data.room_shortlist ?? undefined,
+          transport_draft: data.transport_draft ?? undefined,
           show_hotel_reply: data.show_hotel_reply,
 
           location_candidates: validCandidates,
@@ -623,7 +722,7 @@ if (validHotels.length > 0) {
 
       console.error("Chat request error:", error);
 
-      const failure: Message = { role: "assistant", text: "Sorry, I could not connect to the hotel assistant." };
+      const failure: Message = { role: "assistant", text: error instanceof Error ? error.message : "The travel assistant is temporarily unavailable." };
       setMessages((previous) => [...previous, failure]);
       await saveEntry(failure);
 
@@ -1019,19 +1118,7 @@ if (validHotels.length > 0) {
 
     <div
 
-      className="app"
-
-      style={{
-
-        backgroundImage: `linear-gradient(
-
-          rgba(4, 47, 46, 0.25),
-
-          rgba(4, 47, 46, 0.25)
-
-        ), url(${hotelBackground})`,
-
-      }}
+      className="app travel-chat"
 
     >
 
@@ -1059,9 +1146,7 @@ if (validHotels.length > 0) {
 
               <p>
 
-                AI powered hotel & transport assistant
-
-                for Sri Lanka
+                Hotels and transfers across Sri Lanka
 
               </p>
 
@@ -1142,11 +1227,36 @@ if (validHotels.length > 0) {
 
         ===================================================== */}
 
-        <main className="messages">
+        <main ref={messageList} className="messages" aria-label="Travel chat">
+
+          {isNewConversation && !bookingPaymentLink && !payHereOpen && (
+            <section className="travel-welcome" aria-labelledby="travel-welcome-title">
+              <div className="travel-welcome-image" style={{ backgroundImage: `linear-gradient(90deg, rgba(7, 34, 37, .91), rgba(7, 34, 37, .34)), url(${hotelBackground})` }}>
+                <div>
+                  <h2 id="travel-welcome-title">Plan your stay in Sri Lanka</h2>
+                  <p>Find hotels, check room availability and arrange private transport between places in Sri Lanka.</p>
+                </div>
+              </div>
+              <div className="travel-welcome-actions">
+                {[
+                  ["Find a hotel", "Browse stays by destination", "Help me find a hotel in Sri Lanka."],
+                  ["Check rooms & book", "Compare available rooms and nightly rates", "Help me check room availability and book a hotel in Sri Lanka."],
+                  ["Find transport", "Private cars and vans between towns, hotels and airports", TRANSPORT_START],
+                ].map(([label, description, prompt]) => (
+                  <button key={label} type="button" onClick={() => handleQuickAction(prompt)}>
+                    <span><strong>{label}</strong><small>{description}</small></span>
+                    <span aria-hidden="true">↗</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {messages.map((item, index) => (
+            index === 0 && item.role === "assistant" && item.text.startsWith("Hello! I'm your SerendibStay AI Assistant.")
+            ? null :
 
-            item.role === "assistant" && item.transport_route ? (
+            item.role === "assistant" && item.transport_route && !item.transport_draft ? (
 
               <div key={index} className="message-row assistant-row route-result-row">
 
@@ -1164,7 +1274,13 @@ if (validHotels.length > 0) {
                     {item.booking_payment_token && <BookingPaymentCard token={item.booking_payment_token} />}
                   </div>
                 )}
-                <HotelSearchResults hotels={item.hotels} highlightedHotelId={item.highlightedHotelId}
+                <HotelSearchResults key={renderedChatVersion} hotels={item.hotels} highlightedHotelId={item.highlightedHotelId} stay={item.hotel_stay} shortlist={item.room_shortlist}
+                  onBooked={(receipt, hotel) => void addBookingReceipt({
+                    role: "assistant",
+                    text: `Hotel booking request #${receipt.id} submitted for ${hotel.name}. Awaiting hotel approval.`,
+                    booking_payment_token: receipt.payment_token ?? undefined,
+                    hotel_pickup_prompt: `I need a ride to ${hotel.name}${hotel.district ? `, ${hotel.district}` : ""} for check-in on ${receipt.check_in}. Please ask for the missing trip details.`,
+                  }, renderedChatVersion)}
                   onRouteRequest={(request) => handleHotelRouteRequest(request, index)} />
                 {routeOwnerIndex === index && hotelRouteLoading && <p role="status">Calculating driving route...</p>}
                 {routeOwnerIndex === index && hotelRouteError && <p role="alert">{hotelRouteError}</p>}
@@ -1175,6 +1291,7 @@ if (validHotels.length > 0) {
             <div
 
               key={index}
+              id={`travel-message-${index}`}
 
               className={`message-row ${
 
@@ -1208,6 +1325,19 @@ if (validHotels.length > 0) {
 
                     </div>
 
+                    {index === messages.length - 1 && showDestinationOptions && (
+                      <div className="travel-destination-options" aria-label="Suggested hotel destinations">
+                        {["Colombo", "Kandy", "Galle", "Nuwara Eliya"].map((destination) => (
+                          <button type="button" key={destination} onClick={() => {
+                            void submitChatMessage(`Find hotels in ${destination}`);
+                          }}>
+                            {destination} <span aria-hidden="true">↗</span>
+                          </button>
+                        ))}
+                        <button type="button" onClick={() => void submitChatMessage("Browse all hotels")}>Browse all hotels</button>
+                      </div>
+                    )}
+
                     {!!item.transport_providers?.length && (
                       <ul className="chat-provider-results" aria-label="Transport providers">
                         {item.transport_providers.map((provider) => (
@@ -1217,9 +1347,15 @@ if (validHotels.length > 0) {
                               <span>{[provider.vehicle_type, provider.passenger_capacity && `${provider.passenger_capacity} seats`].filter(Boolean).join(" · ")}</span>
                             )}
                             {provider.requestable && (
-                              <button type="button" disabled={loading} onClick={() => handleQuickAction(
-                                `I want to request a ride with ${provider.provider_name} (provider ID ${provider.id}). Please ask me for any missing trip details.`
-                              )}>Request this ride</button>
+                              <button type="button" disabled={loading} onClick={() => setMessages((previous) => [...previous, {
+                                role: "assistant",
+                                text: `Enter your trip details for ${provider.provider_name}.`,
+                                transport_draft: {
+                                  request_key: crypto.randomUUID(), provider_id: provider.id,
+                                  pickup_location: "", destination: "", pickup_date: "", pickup_time: "",
+                                  passengers: 1, customer_name: "", customer_email: "", customer_phone: "",
+                                },
+                              }])}>Request this ride</button>
                             )}
                           </li>
                         ))}
@@ -1227,6 +1363,20 @@ if (validHotels.length > 0) {
                     )}
 
                     {item.booking_payment_token && <BookingPaymentCard token={item.booking_payment_token} />}
+                    {item.hotel_pickup_prompt && <button type="button" disabled={loading}
+                      onClick={() => handleQuickAction(item.hotel_pickup_prompt!)}>Arrange a ride to this hotel</button>}
+                    {item.transport_draft && index === messages.length - 1 && !loading && (
+                      <>
+                        <ChatTransportRequest key={item.transport_draft.request_key} draft={item.transport_draft}
+                          routePreview={item.transport_route && <RouteResultCard route={item.transport_route} readOnly />}
+                          onSubmitted={(receipt) => void addBookingReceipt({
+                          role: "assistant",
+                          text: `Transport request #${receipt.request_id} submitted to ${receipt.provider_name}.`,
+                          transport_receipt: receipt,
+                        }, renderedChatVersion)} />
+                      </>
+                    )}
+                    {item.transport_receipt && <ChatTransportStatus receipt={item.transport_receipt} />}
 
                     {item.location_candidates && item.location_candidates.length > 0 && (
 
@@ -1286,7 +1436,7 @@ if (validHotels.length > 0) {
 
             <div className="message-row assistant-row">
 
-              <div className="message assistant typing-indicator">
+              <div className="message assistant typing-indicator" role="status" aria-label="SerendibStay is preparing a reply">
 
                 <span></span>
 
@@ -1332,7 +1482,7 @@ if (validHotels.length > 0) {
             </button>
             <div id="chat-shortcut-actions" className="chat-shortcut-actions" hidden={!shortcutsOpen}>
               <button type="button" onClick={() => handleQuickAction("Help me search for hotels in Sri Lanka.")}>Search Hotels</button>
-              <button type="button" onClick={() => handleQuickAction("Help me find a transport provider in Sri Lanka.")}>Find Transport</button>
+              <button type="button" onClick={() => handleQuickAction(TRANSPORT_START)}>Find transport</button>
             </div>
           </div>
 
@@ -1349,7 +1499,8 @@ if (validHotels.length > 0) {
 
             }
 
-            placeholder="Ask about hotels or transport in Sri Lanka..."
+            aria-label="Message SerendibStay"
+            placeholder="Ask for a hotel or transport between any two places in Sri Lanka…"
 
             disabled={loading}
 

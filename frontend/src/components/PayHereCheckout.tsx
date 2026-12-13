@@ -171,9 +171,9 @@ export function BookingPaymentCard({ token, openCheckoutByDefault = false }: {
         <>
           <strong>Booking #{booking.id} · {booking.hotel_name}</strong>
           <p>{booking.check_in} – {booking.check_out}</p>
-          <p role="status">{booking.status === "paid" ? "Paid (sandbox)"
+          <p className="travel-status" data-status={booking.status} role="status">{booking.status === "paid" ? "Paid (sandbox)"
             : booking.payment_status === "pending" ? "Awaiting PayHere verification"
-            : booking.status === "approved" ? "Approved"
+            : booking.status === "approved" ? (booking.payable ? "Ready to pay" : "Approved")
             : booking.status === "rejected" ? "Declined by the hotel"
             : booking.status === "expired" ? "Payment hold expired. Request a room again."
             : booking.status === "cancelled" ? "Booking cancelled" : "Awaiting hotel approval"}</p>

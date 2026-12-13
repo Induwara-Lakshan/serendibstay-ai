@@ -3,8 +3,9 @@ from decimal import Decimal
 import logging
 import os
 from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import case
@@ -14,6 +15,7 @@ from booking_dates import COLOMBO, today_in_colombo
 from database import get_db
 from email_service import send_booking_payment_email
 from models import Booking, Hotel, HotelStaff, Payment, RoomSetup
+from request_idempotency import replay_request
 from routers.hotel_staff import get_current_hotel_staff
 from routers.rooms import lock_hotel, online, reserved_peak, room_for_hotel, validate_stay
 from schemas import BookingCreate, BookingResponse
@@ -211,7 +213,13 @@ def resend_booking_payment_email(
 def create_booking(
     booking_data: BookingCreate,
     db: Session = Depends(get_db),
+    idempotency_key: UUID | None = Header(default=None),
 ):
+    existing = replay_request(db, Booking, idempotency_key)
+    if existing:
+        return BookingResponse.model_validate(existing).model_copy(
+            update={"payment_token": booking_payment_token(existing.id, existing.check_in)}
+        )
     hotel = db.query(Hotel).filter(
         Hotel.id == booking_data.hotel_id
     ).first()
@@ -265,6 +273,7 @@ def create_booking(
     if total > Decimal("9999999999.99") or booking_data.expected_total_lkr != total:
         raise HTTPException(409, "The room price changed. Check availability and review the current total.")
     booking = Booking(
+        request_key=str(idempotency_key) if idempotency_key else None,
         hotel_id=booking_data.hotel_id,
         customer_name=booking_data.customer_name,
         customer_email=booking_data.customer_email,

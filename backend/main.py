@@ -30,9 +30,12 @@ async def lifespan(app: FastAPI):
         for model in (RoomType, RoomSetup, RoomBlock, RoomAudit, ChatCustomer, SavedChat):
             model.__table__.create(bind=connection, checkfirst=True)
         columns = {column["name"] for column in inspect(connection).get_columns("bookings")}
-        if not set(Booking.__table__.columns.keys()).issubset(columns):
+        if not (set(Booking.__table__.columns.keys()) - {"request_key"}).issubset(columns):
             migration = Path(__file__).with_name("migrations") / "add_room_inventory.sql"
             connection.execute(text(migration.read_text(encoding="utf-8")))
+        for table in ("bookings", "transport_requests"):
+            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS request_key VARCHAR(36)"))
+            connection.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_request_key_idx ON {table} (request_key)"))
     yield
 
 

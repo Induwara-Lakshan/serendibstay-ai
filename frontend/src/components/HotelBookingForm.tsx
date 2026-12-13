@@ -20,19 +20,33 @@ type AvailableRoom = Room & { rooms_left: number; recommended_quantity: number; 
 type Catalog<T extends Room = Room> = { status: "open" | "not_open"; policy?: string; rooms: T[] };
 const money = new Intl.NumberFormat("en-LK", { style: "currency", currency: "LKR" });
 
-export default function HotelBookingForm({ hotel, onClose }: {
+async function fetchAvailability(hotelId: number, checkIn: string, checkOut: string, adults: number, children: number, signal?: AbortSignal): Promise<Catalog<AvailableRoom>> {
+  const query = new URLSearchParams({ check_in: checkIn, check_out: checkOut, adults: String(adults), children: String(children) });
+  const response = await fetch(`${api}/rooms/availability/${hotelId}?${query}`, { signal });
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Check your dates and guest count.");
+  return result;
+}
+
+export type HotelStay = { hotel_id: number; check_in: string; check_out: string; adults: number; children: number; max_nightly_lkr?: number | null };
+export type HotelReceipt = { id: number; payment_token: string | null; check_in: string; check_out: string };
+
+export default function HotelBookingForm({ hotel, onClose, stay, onBooked, initialRoomId }: {
   hotel: HotelLocation;
   onClose: () => void;
+  stay?: HotelStay;
+  onBooked?: (receipt: HotelReceipt) => void;
+  initialRoomId?: number;
 }) {
   const [details, setDetails] = useState<BookingDetails>({
-    customer_name: "", customer_email: "", check_in: "", check_out: "",
+    customer_name: "", customer_email: "", check_in: stay?.check_in ?? "", check_out: stay?.check_out ?? "",
   });
   const [review, setReview] = useState(false);
   const [booking, setBooking] = useState<{ id: number; payment_token: string | null } | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [adults, setAdults] = useState(2);
-  const [children, setChildren] = useState(0);
+  const [busy, setBusy] = useState(Boolean(stay));
+  const [adults, setAdults] = useState(stay?.adults ?? 2);
+  const [children, setChildren] = useState(stay?.children ?? 0);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogError, setCatalogError] = useState("");
   const [catalogRetry, setCatalogRetry] = useState(0);
@@ -40,10 +54,13 @@ export default function HotelBookingForm({ hotel, onClose }: {
   const [selected, setSelected] = useState<AvailableRoom | null>(null);
   const [ac, setAc] = useState("all");
   const submitting = useRef(false);
+  const requestKey = useRef<string | null>(null);
+  const contactForm = useRef<HTMLFormElement>(null);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Colombo" });
   const roomResults = availability ?? catalog;
   const visibleRooms = (roomResults?.rooms ?? []).filter(
-    (room) => ac === "all" || (ac === "ac") === room.air_conditioned
+    (room) => (ac === "all" || (ac === "ac") === room.air_conditioned)
+      && (!stay?.max_nightly_lkr || Number(room.nightly_lkr) <= stay.max_nightly_lkr)
   );
 
   useEffect(() => {
@@ -58,6 +75,29 @@ export default function HotelBookingForm({ hotel, onClose }: {
       });
     return () => controller.abort();
   }, [hotel.id, catalogRetry]);
+
+  useEffect(() => {
+    if (!stay) return;
+    const controller = new AbortController();
+    fetchAvailability(hotel.id, stay.check_in, stay.check_out, stay.adults, stay.children, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setAvailability(result);
+        if (initialRoomId == null) return;
+        const room = result.rooms.find((option) => option.id === initialRoomId
+          && option.rooms_left >= option.recommended_quantity
+          && (!stay.max_nightly_lkr || Number(option.nightly_lkr) <= stay.max_nightly_lkr));
+        if (room) {
+          setSelected(room);
+          requestAnimationFrame(() => contactForm.current?.scrollIntoView({ block: "nearest" }));
+        } else {
+          setError("That room option is no longer available for your dates and budget.");
+        }
+      })
+      .catch((err: Error) => { if (!controller.signal.aborted) setError(err.message); })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    return () => controller.abort();
+  }, [hotel.id, stay, initialRoomId]);
 
   function update(field: keyof BookingDetails, value: string) {
     setDetails((previous) => ({ ...previous, [field]: value }));
@@ -75,13 +115,7 @@ export default function HotelBookingForm({ hotel, onClose }: {
     setAvailability(null);
     setSelected(null);
     try {
-      const query = new URLSearchParams({
-        check_in: details.check_in, check_out: details.check_out, adults: String(adults), children: String(children),
-      });
-      const response = await fetch(`${api}/rooms/availability/${hotel.id}?${query}`);
-      const result = await response.json();
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Check your dates and guest count.");
-      setAvailability(result);
+      setAvailability(await fetchAvailability(hotel.id, details.check_in, details.check_out, adults, children));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to check availability.");
     } finally {
@@ -109,10 +143,11 @@ export default function HotelBookingForm({ hotel, onClose }: {
     submitting.current = true;
     setBusy(true);
     setError("");
+    requestKey.current ??= crypto.randomUUID();
     try {
       const response = await fetch(`${api}/bookings/`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": requestKey.current },
         body: JSON.stringify({
           ...details, hotel_id: hotel.id, adults, children, room_type_id: selected.id,
           room_quantity: selected.recommended_quantity, expected_total_lkr: selected.total_lkr,
@@ -129,6 +164,7 @@ export default function HotelBookingForm({ hotel, onClose }: {
           : result.detail?.[0]?.msg || "Unable to submit this booking. Check your details and try again.");
       }
       setBooking(result);
+      onBooked?.(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to submit this booking.");
     } finally {
@@ -140,33 +176,34 @@ export default function HotelBookingForm({ hotel, onClose }: {
   return (
     <section className="payhere-panel hotel-booking-form" aria-label={`Book ${hotel.name}`}>
       <div className="payhere-heading">
-        <h2>{review ? "Confirm your booking details" : booking ? "Booking request" : "Rooms"} · {hotel.name}</h2>
+        <h2>{booking ? "Booking request" : review ? "Review your booking" : "Rooms"} · {hotel.name}</h2>
         <button type="button" onClick={onClose} disabled={busy}>Close</button>
       </div>
       {error && <p role="alert">{error}</p>}
+      {stay?.max_nightly_lkr && !booking && <p>Nightly budget per room: {money.format(stay.max_nightly_lkr)}</p>}
       {booking ? (
         <>
           <p role="status">Booking #{booking.id} submitted. Awaiting hotel approval.</p>
-          {booking.payment_token && <BookingPaymentCard token={booking.payment_token} />}
+          {booking.payment_token && !onBooked && <BookingPaymentCard token={booking.payment_token} />}
         </>
       ) : review ? (
-        <>
+        <div className="booking-review">
           <dl>
             <dt>Full name</dt><dd>{details.customer_name}</dd>
-            <dt>Payment email</dt><dd>{details.customer_email}</dd>
+            <dt>Booking and payment email</dt><dd>{details.customer_email}</dd>
             <dt>Check-in</dt><dd>{details.check_in}</dd>
             <dt>Check-out</dt><dd>{details.check_out}</dd>
             <dt>Guests</dt><dd>{adults} adults, {children} children</dd>
             <dt>Rooms</dt><dd>{selected?.recommended_quantity} × {selected?.name}{selected && ` · ${selected.air_conditioned ? "AC" : "Non-AC"} · ${selected.beds}`}</dd>
-            <dt>Total</dt><dd>LKR {selected?.total_lkr}</dd>
+            <dt>Total in Sri Lankan rupees (LKR)</dt><dd>{selected ? money.format(Number(selected.total_lkr)) : ""}</dd>
             <dt>Cancellation policy</dt><dd>{availability?.policy}</dd>
           </dl>
           <p>Check the email address. The payment link will be sent there after approval.</p>
-          <button type="button" disabled={busy} onClick={() => setReview(false)}>Edit details</button>{" "}
-          <button type="button" disabled={busy} onClick={() => void submitBooking()}>
+          <button type="button" className="travel-secondary" disabled={busy} onClick={() => setReview(false)}>Edit details</button>{" "}
+          <button type="button" className="travel-primary" disabled={busy} onClick={() => void submitBooking()}>
             {busy ? "Submitting…" : "Confirm booking request"}
           </button>
-        </>
+        </div>
       ) : (
         <>
         {roomResults?.status !== "not_open" && <form onSubmit={(event) => void findRooms(event)}>
@@ -229,7 +266,8 @@ export default function HotelBookingForm({ hotel, onClose }: {
             </>}
           </section>
         )}
-        {selected && <form onSubmit={reviewDetails}>
+        {selected && <form ref={contactForm} onSubmit={reviewDetails}>
+          {initialRoomId != null && <p><strong>{selected.name}</strong> · {selected.recommended_quantity} room(s) · {money.format(Number(selected.total_lkr))} total</p>}
           <fieldset>
             <label>Full name<input value={details.customer_name} autoComplete="name" maxLength={150} required
               onChange={(event) => update("customer_name", event.target.value)} /></label>

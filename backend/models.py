@@ -78,6 +78,7 @@ class HotelStaffInvite(Base):
 
 class Booking(Base):
     __tablename__ = "bookings"
+    request_key = Column(String(36), unique=True)
     id = Column(Integer, primary_key=True, index=True)
     hotel_id = Column(Integer, ForeignKey("hotels.id"))
     customer_name = Column(String, nullable=False)
@@ -165,6 +166,7 @@ class ProviderServiceDistrict(Base):
 
 class TransportRequest(Base):
     __tablename__ = "transport_requests"
+    request_key = Column(String(36), unique=True)
     id = Column(Integer, primary_key=True, index=True)
     response_token = Column(String, nullable=True, unique=True)
     provider_id = Column(Integer, ForeignKey("transport_providers.id"), nullable=False)

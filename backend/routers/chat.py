@@ -1,9 +1,12 @@
+import asyncio
 import json
 
 import os
 import re
 
 import traceback
+from datetime import date
+from uuid import uuid4
 
 from dotenv import load_dotenv
 
@@ -13,9 +16,17 @@ from mcp import ClientSession
 
 from mcp.client.streamable_http import streamable_http_client
 
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from schemas import TransportRequestCreate
+from booking_dates import today_in_colombo
+from database import SessionLocal
+from map_routing import driving_route
+from models import City, Hotel, RoomSetup
+from routers.directions import GeocodeRequest, geocode_location
+from routers.rooms import availability, validate_stay
+from sqlalchemy import func, or_
 from sri_lanka_districts import PROVINCES
 
 load_dotenv()
@@ -45,11 +56,13 @@ def hotel_search_district(message: str) -> str | None:
         return DISTRICT_NAMES.get(district)
     return None
 
-client = OpenAI(
+client = AsyncOpenAI(
 
     base_url="https://openrouter.ai/api/v1",
 
     api_key=os.getenv("OPENROUTER_API_KEY"),
+    timeout=20.0,
+    max_retries=0,
 
 )
 
@@ -138,12 +151,111 @@ class ChatResponse(BaseModel):
 
     transport_providers: list[dict] = Field(default_factory=list)
     booking_payment_token: str | None = None
+    hotel_stay: dict | None = None
+    room_shortlist: dict | None = None
+    transport_draft: dict | None = None
 
     transport_route: dict | None = None
 
     location_candidates: list[dict] = Field(default_factory=list)
 
     location_role: str | None = None
+
+class HotelStay(BaseModel):
+    hotel_id: int = Field(gt=0)
+    check_in: date
+    check_out: date
+    adults: int = Field(ge=1, le=100)
+    children: int = Field(ge=0, le=99)
+    max_nightly_lkr: float | None = Field(default=None, gt=0)
+
+
+class RoomShortlistSearch(BaseModel):
+    destination: str = Field(min_length=2, max_length=100)
+    check_in: date
+    check_out: date
+    adults: int = Field(ge=1, le=100)
+    children: int = Field(ge=0, le=99)
+    max_nightly_lkr: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    separate_beds: bool = False
+
+
+def has_separate_beds(description: str) -> bool:
+    return bool(re.search(
+        r"\b(?:twin|separate)\s+beds?\b|\b(?:[2-9]|two|three|four)\s+(?:(?:single|twin|double|queen|king|separate)\s+)?beds?\b"
+        r"|\b(?:two|2)\s+(?:singles|doubles|queens|kings)\b",
+        description.casefold(),
+    ))
+
+
+def find_room_shortlist(stay: RoomShortlistSearch) -> ChatResponse:
+    validate_stay(stay.check_in, stay.check_out)
+    if stay.adults + stay.children > 100:
+        raise HTTPException(422, "Enter a maximum of 100 guests.")
+    options: list[dict] = []
+    hotels_with_matches = {}
+    location = stay.destination.strip().casefold().removesuffix(" district").strip()
+    location = DISTRICT_NAMES.get(location, location).casefold()
+    with SessionLocal() as db:
+        city_ids = db.query(City.id).filter(func.lower(City.name) == location)
+        hotels = db.query(Hotel).join(RoomSetup, RoomSetup.hotel_id == Hotel.id).filter(
+            or_(func.lower(Hotel.district) == location, Hotel.city_id.in_(city_ids)),
+            Hotel.is_active.is_(True), Hotel.available.is_(True),
+            Hotel.verification_status.in_(("legacy", "verified")), RoomSetup.status == "approved",
+        ).order_by(Hotel.id).all()
+        for hotel in hotels:
+            inventory = availability(hotel.id, stay.check_in, stay.check_out, stay.adults, stay.children, db=db)
+            for room in inventory["rooms"]:
+                if room["rooms_left"] < room["recommended_quantity"]:
+                    continue
+                if stay.max_nightly_lkr is not None and float(room["nightly_lkr"]) > stay.max_nightly_lkr:
+                    continue
+                if stay.separate_beds and not has_separate_beds(room["beds"] or ""):
+                    continue
+                options.append({"hotel_id": hotel.id, "room_id": room["id"], "name": room["name"],
+                                "beds": room["beds"], "nightly_lkr": room["nightly_lkr"],
+                                "total_lkr": room["total_lkr"], "quantity": room["recommended_quantity"]})
+                hotels_with_matches[hotel.id] = {
+                    "id": hotel.id, "name": hotel.name, "district": hotel.district,
+                    "address": hotel.address, "latitude": hotel.latitude, "longitude": hotel.longitude,
+                }
+    if not options:
+        return ChatResponse(reply=f"No bookable rooms matched your dates and preferences in {stay.destination}. Would you like to try different dates, a higher nightly budget, or a nearby area?")
+    options.sort(key=lambda item: (float(item["total_lkr"]), item["hotel_id"], item["room_id"]))
+    return ChatResponse(
+        reply=f"Available rooms in {stay.destination} for {stay.check_in:%d %b} to {stay.check_out:%d %b %Y}.",
+        show_hotel_reply=True,
+        hotels=list(hotels_with_matches.values()),
+        room_shortlist={"stay": stay.model_dump(mode="json"), "options": options},
+    )
+
+
+async def transport_preview(draft: TransportRequestCreate):
+    async def resolve(place: str):
+        data = await geocode_location(GeocodeRequest(place_name=place), map_search=True)
+        candidates = data["candidates"]
+        exact = [point for point in candidates if point["name"].split(",", 1)[0].strip().casefold() == place.strip().casefold()]
+        matches = exact or candidates
+        return matches[0] if len(matches) == 1 else None
+
+    try:
+        async with asyncio.timeout(12):
+            pickup, destination = await asyncio.gather(resolve(draft.pickup_location), resolve(draft.destination))
+            if not pickup or not destination:
+                return None
+            geometry, distance, duration = await driving_route(
+                (pickup["longitude"], pickup["latitude"]),
+                (destination["longitude"], destination["latitude"]),
+                primary="ors",
+            )
+    except (TimeoutError, HTTPException, ValidationError):
+        return None
+
+    return {
+        "pickup": pickup, "destination": destination, "geometry": geometry,
+        "distance_km": round(distance / 1000, 2), "duration_minutes": round(duration / 60, 1),
+    }
+
 
 async def get_openai_tools(session: ClientSession):
 
@@ -508,8 +620,14 @@ For hotel bookings:
 - Ask for check-in, check-out, adult count and child count. Call check_room_availability
   before offering rooms. Show the returned room type, AC status, capacity, quantity,
   availability, full stay price and cancellation policy. Never invent room data.
-- Ask the customer to choose an available option. Use the returned room ID, quantity,
-  and exact total when calling create_booking after customer confirmation.
+- Once the hotel and dates and guest counts are known, call prepare_hotel_stay.
+  The in-chat card shows live rooms and handles contact details, room choice and confirmation.
+- If the user wants options in an area rather than a specific property, call search_room_shortlist
+  directly when the destination, dates and guest counts are known. Reuse earlier chat details.
+  Ask only for any missing details. For two separate beds set separate_beds to true.
+- If a user says only "2bed" and the meaning is unclear, ask whether they mean two separate beds or one double bed.
+- If the customer named a budget per night, pass it as max_nightly_lkr.
+- Keep confirmed hotel context for requests such as airport pickup to that hotel.
 - A successfully created pending booking is a request, not a confirmed reservation.
 - Never say a room is reserved or confirmed unless the booking system
   explicitly reports a confirmed reservation backed by availability.
@@ -518,7 +636,14 @@ For hotel bookings:
 
   successfully returns confirmation.
 
-When creating a transport request, use the selected provider ID and all
+For transport requests, reuse the selected provider ID and the trip details
+already supplied. When all details are present, call prepare_transport_request
+directly. The review card handles confirmation and route preview.
+Pickup and drop-off can be any place in Sri Lanka, including towns, hotels,
+stations, landmarks and street addresses. Ask for the pickup location only
+if it is missing. Ask which airport only when the user specifies an airport
+without naming it. Search for providers serving the pickup district and
+check passenger capacity. Do not assume a route starts at an airport.
 
 CUSTOMER EMAIL SAFETY RULES:
 
@@ -526,13 +651,11 @@ CUSTOMER EMAIL SAFETY RULES:
 - Never guess, shorten, rewrite, or remove any characters from an email address.
 - Preserve all letters, numbers, dots, underscores, hyphens, and plus signs.
 - Always use the exact email address supplied by the customer.
-- Before creating a hotel booking or transport request, show the
-  customer's email address and ask for confirmation.
-- Do not create the booking or transport request until the
-  customer confirms the email address and booking details.
+- The review cards display the customer's exact email before submission.
+- For transport, call prepare_transport_request once details are known, with ISO date
+  and 24-hour HH:MM local pickup time. It only prepares a card. The customer must
+  submit it themselves. Do not claim a request was submitted based on a draft.
 - If the email address is unclear, ask the customer to enter it again.
-
-customer/trip details already supplied by the user.
 
 Never show raw JSON, Python dictionaries, arrays, database records,
 
@@ -748,9 +871,72 @@ CONVERSATION CONTEXT RULES:
 
 
 @router.post("/", response_model=ChatResponse)
-
 async def chat(request: ChatRequest):
+    if request.route_selection is None:
+        general = " ".join(request.message.casefold().split()).rstrip("?.!")
+        if general in {
+            "help me find transport between two places in sri lanka",
+            "help me find an airport transfer or private vehicle in sri lanka",
+            "help me find a ride in sri lanka",
+            "help me find a transport provider in sri lanka",
+            "find transport",
+        }:
+            return ChatResponse(reply=(
+                "Enter your **pickup location**, **drop-off location** and **number of passengers**.\n\n"
+                "Example · Kandy Railway Station → Nuwara Eliya · 3 passengers"
+            ))
+        if general in {"help me find a hotel in sri lanka", "help me search for hotels in sri lanka",
+                       "help me check room availability and book a hotel in sri lanka",
+                       "find hotels in sri lanka", "show hotels in sri lanka", "find a hotel"}:
+            return ChatResponse(reply="Which city or district in Sri Lanka are you visiting? Share your dates and guest count if you’d like to check room availability.")
+    clarification = budget_hotel_clarification(request)
+    if clarification:
+        return ChatResponse(reply=clarification)
+    try:
+        async with asyncio.timeout(35):
+            return await run_chat(request)
+    except TimeoutError:
+        raise HTTPException(503, "The assistant took too long. Try again or use a booking card already shown.")
 
+
+def budget_hotel_clarification(request: ChatRequest) -> str | None:
+    if request.route_selection:
+        return None
+    message = request.message.casefold()
+    if not re.search(r"\b(?:hotel|room)s?\b", message) or not re.search(
+        r"\b(?:budget|cheap|affordable|low[- ]?cost|buget|budjet)\b", message
+    ) or re.search(r"\b(?:cancel|change|status|refund)\b", message):
+        return None
+    # Date-bearing requests go through live search and availability.
+    if re.search(
+        r"\d{1,4}[-/]\d{1,2}|\b(?:today|tomorrow|weekend|tonight|january|february|march|april|may|june|"
+        r"july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\b",
+        " ".join(item.content.casefold() for item in request.history[-6:] if item.role == "user") + " " + message,
+    ):
+        return None
+    direct_district = next((
+        canonical for name, canonical in DISTRICT_NAMES.items()
+        if re.search(rf"\b{re.escape(name)}\b", message)
+    ), None)
+    previous_district = next((
+        district for item in reversed(request.history[-8:])
+        if item.role == "user" and (district := hotel_search_district(item.content))
+    ), None)
+    district = direct_district or previous_district
+    location = f" in {district}" if district else ""
+    city_question = "" if district else " Which town or area should I look in?"
+    beds = re.search(r"\b(\d+|two)\s*[- ]?\s*beds?\b", message)
+    bed_question = " Do you need two separate beds, or one double bed for two people?" if (
+        beds and beds[1] in {"2", "two"} and "separate" not in message
+    ) else ""
+    return (
+        f"I can help you find a budget hotel{location}.{city_question}{bed_question} "
+        "What are your check-in and check-out dates, how many guests are staying, "
+        "and what's your maximum budget per room per night in LKR?"
+    )
+
+
+async def run_chat(request: ChatRequest):
     try:
 
         async with streamable_http_client(HOTEL_MCP_SERVER_URL) as (
@@ -764,13 +950,19 @@ async def chat(request: ChatRequest):
                 await hotel_session.initialize()
 
                 district = hotel_search_district(request.message) if request.route_selection is None else None
+                if request.route_selection is None and request.message.strip().casefold().rstrip(".") == "browse all hotels":
+                    result = await hotel_session.call_tool("search_hotels", {})
+                    hotels = parse_mcp_hotel_results(get_mcp_result_text(result))
+                    return ChatResponse(reply="Browse hotels across Sri Lanka.", hotels=hotels)
                 if district:
                     result = await hotel_session.call_tool(
                         "get_hotels_by_district", {"district_name": district}
                     )
                     hotels = parse_mcp_hotel_results(get_mcp_result_text(result))
                     return ChatResponse(
-                        reply=f"Hotels in {district}." if hotels else f"No hotel results are available for {district} right now.",
+                        reply=(f"Hotels in {district}. Share your dates and guest count to compare rooms available for your stay."
+                               if hotels else f"No hotel results are available for {district} right now."),
+                        show_hotel_reply=True,
                         hotels=hotels,
                     )
 
@@ -894,11 +1086,22 @@ async def chat(request: ChatRequest):
 
                             return ChatResponse(reply="I couldn't calculate that route. Please try a more specific location.")
 
-                        tools = hotel_tools + transport_tools
+                        tools = [
+                            tool for tool in hotel_tools + transport_tools
+                            if tool["function"]["name"] not in {"create_booking", "create_transport_request"}
+                        ]
+                        for name, model, description in (
+                            ("search_room_shortlist", RoomShortlistSearch, "Find bookable rooms across hotels in a destination for exact dates, guest counts, and optional nightly budget."),
+                            ("prepare_hotel_stay", HotelStay, "Open a hotel stay card with dates, guests and optional nightly budget."),
+                            ("prepare_transport_request", TransportRequestCreate, "Open a transport review card for the chosen provider. This does not submit a request."),
+                        ):
+                            tools.append({"type": "function", "function": {
+                                "name": name, "description": description, "parameters": model.model_json_schema(),
+                            }})
 
                         messages = [
 
-                            {"role": "system", "content": SYSTEM_INSTRUCTIONS}
+                            {"role": "system", "content": f"{SYSTEM_INSTRUCTIONS}\nToday in Sri Lanka is {today_in_colombo():%Y-%m-%d}."}
 
                         ]
 
@@ -933,17 +1136,17 @@ async def chat(request: ChatRequest):
 
                         for _ in range(6):
 
-                            response = client.chat.completions.create(
-
-                                model=OPENROUTER_MODEL,
-
-                                messages=messages,
-
-                                tools=tools,
-
-                                tool_choice="auto",
-
-                            )
+                            try:
+                                response = await client.chat.completions.create(
+                                    model=OPENROUTER_MODEL, messages=messages, tools=tools, tool_choice="auto",
+                                )
+                            except (APIConnectionError, APIStatusError):
+                                return ChatResponse(
+                                    reply="The AI service is temporarily unavailable. You can still use any hotel results below.",
+                                    hotels=list(map_hotels_by_id.values()),
+                                    show_hotel_reply=True,
+                                    transport_providers=list(providers_by_id.values()),
+                                )
 
                             if not response.choices:
 
@@ -963,8 +1166,6 @@ async def chat(request: ChatRequest):
                                 )
 
                             assistant_message = response.choices[0].message
-
-                            print("AI RESPONSE:", assistant_message.model_dump_json(), flush=True)
 
                             tool_calls = assistant_message.tool_calls or []
 
@@ -1043,7 +1244,38 @@ async def chat(request: ChatRequest):
 
                                     arguments = {}
 
-                                if tool_name in hotel_tool_names:
+                                if tool_name == "search_room_shortlist":
+                                    try:
+                                        return await asyncio.to_thread(find_room_shortlist, RoomShortlistSearch.model_validate(arguments))
+                                    except ValidationError:
+                                        result_text = '{"error":"Ask for the missing destination, dates or valid guest count."}'
+                                    except HTTPException as error:
+                                        return ChatResponse(reply=str(error.detail))
+                                elif tool_name == "prepare_hotel_stay":
+                                    try:
+                                        stay = HotelStay.model_validate(arguments)
+                                        if stay.check_out <= stay.check_in or stay.adults + stay.children > 100:
+                                            raise ValueError("Invalid stay dates or guest count")
+                                        result = await hotel_session.call_tool("get_hotel", {"hotel_id": stay.hotel_id})
+                                        hotels = parse_mcp_hotel_results(get_mcp_result_text(result))
+                                        if hotels and not result.is_error:
+                                            return ChatResponse(reply="Review rooms for your stay below.", hotels=hotels,
+                                                                show_hotel_reply=True, hotel_stay=stay.model_dump(mode="json"))
+                                        result_text = '{"error":"The selected hotel is not available. Search for a listed hotel."}'
+                                    except (ValidationError, ValueError):
+                                        result_text = '{"error":"Ask for valid check-in and check-out dates and guest counts."}'
+                                elif tool_name == "prepare_transport_request":
+                                    try:
+                                        draft = TransportRequestCreate.model_validate(arguments)
+                                        preview = await transport_preview(draft)
+                                        return ChatResponse(reply="Review your ride details before submitting the request.",
+                                                            transport_draft=draft.model_dump(mode="json") | {"request_key": str(uuid4())},
+                                                            transport_route=preview)
+                                    except ValidationError:
+                                        result_text = '{"error":"Ask for any missing or invalid trip and contact details."}'
+                                elif tool_name in {"create_booking", "create_transport_request"}:
+                                    result_text = '{"error":"Use the in-chat review card to submit requests."}'
+                                elif tool_name in hotel_tool_names:
 
                                     mcp_result = await hotel_session.call_tool(
 
@@ -1232,7 +1464,9 @@ async def chat(request: ChatRequest):
 
                         )
 
-    except Exception as e:
+    except (APIConnectionError, APIStatusError):
+        raise HTTPException(503, "The AI service is temporarily unavailable. Please try again in a moment.")
+    except Exception:
 
         traceback.print_exc()
 
