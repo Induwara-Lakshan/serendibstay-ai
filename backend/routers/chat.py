@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from mcp import ClientSession
 
@@ -26,6 +26,7 @@ from map_routing import driving_route
 from models import City, Hotel, RoomSetup
 from routers.directions import GeocodeRequest, geocode_location
 from routers.rooms import availability, validate_stay
+from routers.chat_history import current_customer
 from sqlalchemy import func, or_
 from sri_lanka_districts import PROVINCES
 
@@ -870,7 +871,12 @@ CONVERSATION CONTEXT RULES:
 
 
 
-@router.post("/", response_model=ChatResponse)
+@router.post("/rooms/shortlist", response_model=ChatResponse, dependencies=[Depends(current_customer, scope="function")])
+def search_room_shortlist(stay: RoomShortlistSearch):
+    return find_room_shortlist(stay)
+
+
+@router.post("/", response_model=ChatResponse, dependencies=[Depends(current_customer, scope="function")])
 async def chat(request: ChatRequest):
     if request.route_selection is None:
         general = " ".join(request.message.casefold().split()).rstrip("?.!")

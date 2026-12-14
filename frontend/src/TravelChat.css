@@ -16,12 +16,20 @@
 }
 
 .travel-chat .messages {
-  background: #f4f8f6;
+  background:
+    radial-gradient(ellipse at 95% 0%, #d8ebe2 0%, transparent 60%),
+    linear-gradient(150deg, #f4ecdb 0%, #f9f6ee 52%, #eef4ed 100%);
   padding-inline: max(20px, calc((100% - 1170px) / 2));
 }
 
+.travel-chat .messages.travel-welcome-background {
+  background:
+    radial-gradient(ellipse at 85% 6%, #c5e1d7 0%, transparent 54%),
+    linear-gradient(155deg, #e9e1cd 0%, #f7f2e6 52%, #e7efdf 100%);
+}
+
 .travel-chat .chat-form {
-  background: #fff;
+  background: #fffcf5;
   border-top: 1px solid var(--travel-border);
   padding-inline: max(16px, calc((100% - 1170px) / 2));
 }
@@ -91,7 +99,7 @@
 
 .travel-welcome {
   max-width: 1050px;
-  margin: clamp(8px, 5vh, 66px) auto 24px;
+  margin: clamp(8px, 4vh, 54px) auto 24px;
   color: var(--travel-ink);
 }
 
@@ -103,8 +111,11 @@
   border-radius: 20px;
   color: #fff;
   background-color: #143d3d;
-  background-position: center 48%;
+  background-image: linear-gradient(90deg, #071f24f2 0%, #0a3137d9 43%, #103b4240 100%), var(--travel-hero-photo);
+  background-position: center, center 48%;
   background-size: cover;
+  text-align: left;
+  box-shadow: 0 16px 34px #19372d24;
   overflow: hidden;
 }
 
@@ -116,6 +127,8 @@
   font-weight: 500;
   letter-spacing: -.045em;
   line-height: 1.03;
+  max-width: 16ch;
+  text-wrap: balance;
 }
 
 .travel-welcome-image p {
@@ -150,11 +163,19 @@
   padding: 17px;
   text-align: left;
   cursor: pointer;
+  min-height: 76px;
+  background: #fffcf5;
+  border-color: #bfcfc1;
+  box-shadow: 0 3px 10px #183a2d0d;
 }
 
 .travel-welcome-actions button:hover {
   border-color: var(--travel-brand);
   background: #fafffd;
+}
+.travel-welcome-actions button:focus-visible {
+  outline: 2px solid var(--travel-brand);
+  outline-offset: 3px;
 }
 
 .travel-welcome-actions strong { display: block; font-size: 15px; }
@@ -207,6 +228,52 @@
 .travel-chat button.travel-secondary { background: #fff; color: var(--travel-brand); }
 .travel-show-more { justify-self: start; }
 .travel-hotel-details:empty { display: none; }
+.travel-availability {
+  padding: 14px;
+  background: #fffcf6;
+  border: 1px solid var(--travel-border);
+  border-radius: 14px;
+  color: var(--travel-ink);
+}
+.travel-availability fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  align-items: end;
+  gap: 10px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.travel-availability label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 650;
+}
+.travel-availability input,
+.travel-availability select {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 6px 8px;
+  border: 1px solid #b9cbc2;
+  border-radius: 8px;
+  color: var(--travel-ink);
+  background: #fff;
+}
+.travel-availability button { min-height: 42px; }
+.travel-availability-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.travel-availability-note p { margin: 0; }
 .travel-hotel-map { padding: 14px; background: #fff; border: 1px solid var(--travel-border); border-radius: 14px; }
 .travel-map-dialog {
   width: min(960px, calc(100% - 24px));
@@ -255,6 +322,10 @@
   .travel-chat .messages { padding-inline: 12px; }
   .travel-chat .chat-form { padding-inline: 10px; }
   .travel-welcome { margin-top: 8px; }
-  .travel-welcome-image { min-height: 195px; border-radius: 14px; }
+  .travel-welcome-image {
+    min-height: 195px;
+    border-radius: 14px;
+    background-image: linear-gradient(100deg, #071f24f2, #0a3137a8), var(--travel-hero-photo);
+  }
   .travel-welcome-actions button { padding: 12px; }
 }

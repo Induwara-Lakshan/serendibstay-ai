@@ -15,6 +15,20 @@ SMTP_EMAIL = os.getenv("SMTP_EMAIL")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 
 
+def send_chat_account_email(to_email: str, subject: str, link: str):
+    if not all((SMTP_HOST, SMTP_EMAIL, SMTP_PASSWORD)):
+        raise RuntimeError("Account email is not configured")
+    message = EmailMessage()
+    message["From"] = SMTP_EMAIL
+    message["To"] = to_email
+    message["Subject"] = subject
+    message.set_content(f"{subject}\n\n{link}\n\nIf you did not request this, you can ignore this message.")
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+        server.starttls()
+        server.login(SMTP_EMAIL, SMTP_PASSWORD)
+        server.send_message(message)
+
+
 def send_booking_payment_email(
     to_email: str,
     booking_id: int,

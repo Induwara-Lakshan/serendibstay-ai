@@ -17,7 +17,8 @@ import AdminProviderApproval from "./components/AdminProviderApproval";
 import AdminHotelManagement from "./components/AdminHotelManagement";
 import AdminHotelStaff from "./components/AdminHotelStaff";
 import HotelPortal, { clearHotelStaffSession } from "./components/HotelPortal";
-import ChatHistory, { historyRequest, readCustomerSession, storeCustomerSession } from "./components/ChatHistory";
+import ChatHistory, { HistoryRequestError, historyRequest, readCustomerSession, storeCustomerSession } from "./components/ChatHistory";
+import type { AccountLink, CustomerSession } from "./components/ChatHistory";
 import AdminRoomReview from "./components/AdminRoomReview";
 
 import ProviderLogin from "./components/ProviderLogin";
@@ -394,7 +395,14 @@ if (requestId !== hotelRouteRequestId.current) {
 
   const [message, setMessage] = useState("");
   const [customerSession, setCustomerSession] = useState(readCustomerSession);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [accountLink, setAccountLink] = useState<AccountLink | null>(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const verify = params.get("verify_chat_email");
+    const reset = params.get("reset_chat_password");
+    return verify ? { action: "verify", token: verify } : reset ? { action: "reset", token: reset } : null;
+  });
+  const [historyOpen, setHistoryOpen] = useState(Boolean(accountLink));
+  const pendingCustomerMessage = useRef<string | null>(null);
   const [savedChatId, setSavedChatId] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState("");
 
@@ -442,6 +450,7 @@ if (requestId !== hotelRouteRequestId.current) {
   const clearChat = () => {
     if (sendingRef.current) return;
     chatVersion.current++;
+    pendingCustomerMessage.current = null;
     setSavedChatId(null);
     setHistoryError("");
     setMessage("");
@@ -525,11 +534,17 @@ setRouteOwnerIndex(null);
 
   // Both typed messages and candidate buttons use the same request flow.
 
-  const submitChatMessage = async (text: string, selection?: RouteSelection, displayText?: string) => {
+  const submitChatMessage = async (text: string, selection?: RouteSelection, displayText?: string, newSession?: CustomerSession) => {
 
     const userMessage = text.trim();
 
-if (!userMessage || sendingRef.current || historyOpen) return;
+if (!userMessage || sendingRef.current || (historyOpen && !newSession)) return;
+const session = newSession ?? customerSession;
+if (!session) {
+  pendingCustomerMessage.current = userMessage;
+  setHistoryOpen(true);
+  return;
+}
 if (!selection && isTransportStart(userMessage) && resumeTransport()) return;
 
 sendingRef.current = true;
@@ -547,7 +562,7 @@ setHotelRouteLoading(false);
 
     // Snapshot history before adding the new user message.
 
-    const history = messages.map((item) => ({
+    const history = (newSession ? [] : messages).map((item) => ({
 
       role: item.role,
 
@@ -562,23 +577,23 @@ setHotelRouteLoading(false);
 
     setLoading(true);
     setHistoryError("");
-    let chatId = savedChatId;
+    let chatId = newSession ? null : savedChatId;
 
     async function saveEntry(entry: Message) {
-      if (!customerSession) return;
       try {
         if (chatId) {
-          await historyRequest(`/chats/${chatId}/messages`, customerSession.access_token, {
+          await historyRequest(`/chats/${chatId}/messages`, session!.access_token, {
             method: "POST", body: JSON.stringify(entry),
           });
         } else if (entry.role === "user") {
-          const chat = await historyRequest<{ id: string }>("/chats", customerSession.access_token, {
+          const chat = await historyRequest<{ id: string }>("/chats", session!.access_token, {
             method: "POST", body: JSON.stringify(entry),
           });
           chatId = chat.id;
           setSavedChatId(chat.id);
         }
       } catch (err) {
+        if (entry.role === "user") throw err;
         setHistoryError(`A message was not saved. ${err instanceof Error ? err.message : ""}`);
       }
     }
@@ -590,7 +605,7 @@ setHotelRouteLoading(false);
 
         method: "POST",
 
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
 
         body: JSON.stringify({ message: userMessage, history, ...(selection ? { route_selection: selection } : {}) }),
 
@@ -598,7 +613,7 @@ setHotelRouteLoading(false);
 
       if (!response.ok) {
         const problem = await response.json().catch(() => null);
-        throw new Error(typeof problem?.detail === "string" ? problem.detail : "The travel assistant is temporarily unavailable.");
+        throw new HistoryRequestError(typeof problem?.detail === "string" ? problem.detail : "The travel assistant is temporarily unavailable.", response.status);
       }
 
       const data: {
@@ -719,12 +734,22 @@ if (validHotels.length > 0) {
       await saveEntry(assistantEntry);
 
     } catch (error) {
+      if (error instanceof HistoryRequestError && error.status === 401) {
+        sendingRef.current = false;
+        storeCustomerSession(null);
+        setCustomerSession(null);
+        clearChat();
+        setMessage(userMessage);
+        pendingCustomerMessage.current = userMessage;
+        setHistoryOpen(true);
+        return;
+      }
 
       console.error("Chat request error:", error);
 
       const failure: Message = { role: "assistant", text: error instanceof Error ? error.message : "The travel assistant is temporarily unavailable." };
       setMessages((previous) => [...previous, failure]);
-      await saveEntry(failure);
+      if (chatId) await saveEntry(failure);
 
     } finally {
 
@@ -1173,6 +1198,11 @@ if (validHotels.length > 0) {
             <button className="clear-button" type="button" onClick={() => setHistoryOpen(true)}>
               Chat history
             </button>
+            {customerSession && <button className="clear-button" type="button" disabled={loading} onClick={() => {
+              storeCustomerSession(null);
+              setCustomerSession(null);
+              clearChat();
+            }}>Sign out</button>}
 
             <button
 
@@ -1200,10 +1230,20 @@ if (validHotels.length > 0) {
             session={customerSession}
             activeId={savedChatId}
             loadingChat={loading}
+            accountLink={accountLink}
+            onLinkComplete={() => {
+              setAccountLink(null);
+              window.history.replaceState(null, "", window.location.pathname + window.location.search);
+            }}
             onSession={(session) => {
+              const pending = pendingCustomerMessage.current;
               storeCustomerSession(session);
               setCustomerSession(session);
               clearChat();
+              if (session && pending) {
+                setHistoryOpen(false);
+                void submitChatMessage(pending, undefined, undefined, session);
+              }
             }}
             onOpen={(id, stored) => {
               clearChat();
@@ -1227,11 +1267,11 @@ if (validHotels.length > 0) {
 
         ===================================================== */}
 
-        <main ref={messageList} className="messages" aria-label="Travel chat">
+        <main ref={messageList} className={`messages${isNewConversation && !bookingPaymentLink && !payHereOpen ? " travel-welcome-background" : ""}`} aria-label="Travel chat">
 
           {isNewConversation && !bookingPaymentLink && !payHereOpen && (
             <section className="travel-welcome" aria-labelledby="travel-welcome-title">
-              <div className="travel-welcome-image" style={{ backgroundImage: `linear-gradient(90deg, rgba(7, 34, 37, .91), rgba(7, 34, 37, .34)), url(${hotelBackground})` }}>
+              <div className="travel-welcome-image" style={{ "--travel-hero-photo": `url(${hotelBackground})` } as React.CSSProperties}>
                 <div>
                   <h2 id="travel-welcome-title">Plan your stay in Sri Lanka</h2>
                   <p>Find hotels, check room availability and arrange private transport between places in Sri Lanka.</p>
@@ -1275,6 +1315,7 @@ if (validHotels.length > 0) {
                   </div>
                 )}
                 <HotelSearchResults key={renderedChatVersion} hotels={item.hotels} highlightedHotelId={item.highlightedHotelId} stay={item.hotel_stay} shortlist={item.room_shortlist}
+                  accessToken={customerSession?.access_token}
                   onBooked={(receipt, hotel) => void addBookingReceipt({
                     role: "assistant",
                     text: `Hotel booking request #${receipt.id} submitted for ${hotel.name}. Awaiting hotel approval.`,

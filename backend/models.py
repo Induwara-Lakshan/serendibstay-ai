@@ -12,6 +12,13 @@ class ChatCustomer(Base):
     id = Column(Integer, primary_key=True)
     username = Column(String(32), nullable=False, unique=True)
     password_hash = Column(String, nullable=False)
+    recovery_email = Column(String(254))
+    pending_email = Column(String(254))
+    verify_digest = Column(String(64), unique=True)
+    verify_expires = Column(DateTime(timezone=True))
+    reset_digest = Column(String(64), unique=True)
+    reset_expires = Column(DateTime(timezone=True))
+    session_version = Column(Integer, nullable=False, server_default="0")
 
 
 class SavedChat(Base):

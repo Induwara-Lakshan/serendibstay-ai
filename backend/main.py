@@ -29,6 +29,18 @@ async def lifespan(app: FastAPI):
         connection.execute(text("SELECT pg_advisory_xact_lock(125184321)"))
         for model in (RoomType, RoomSetup, RoomBlock, RoomAudit, ChatCustomer, SavedChat):
             model.__table__.create(bind=connection, checkfirst=True)
+        customer_columns = {column["name"] for column in inspect(connection).get_columns("chat_customers")}
+        if "session_version" not in customer_columns:
+            connection.execute(text("""
+                ALTER TABLE chat_customers
+                ADD COLUMN recovery_email VARCHAR(254),
+                ADD COLUMN pending_email VARCHAR(254),
+                ADD COLUMN verify_digest VARCHAR(64) UNIQUE,
+                ADD COLUMN verify_expires TIMESTAMPTZ,
+                ADD COLUMN reset_digest VARCHAR(64) UNIQUE,
+                ADD COLUMN reset_expires TIMESTAMPTZ,
+                ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0
+            """))
         columns = {column["name"] for column in inspect(connection).get_columns("bookings")}
         if not (set(Booking.__table__.columns.keys()) - {"request_key"}).issubset(columns):
             migration = Path(__file__).with_name("migrations") / "add_room_inventory.sql"
